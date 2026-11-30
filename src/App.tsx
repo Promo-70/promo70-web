@@ -1,36 +1,90 @@
-import { useState } from 'react'
-import heroImg from './assets/hero.png'
-import reactLogo from './assets/react.svg'
-import viteLogo from './assets/vite.svg'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
+import { ProtectedRoute } from './web/components/protected-route'
+import { ClientSessionProvider } from './web/context/client-session-context'
+import { WebLayout } from './web/layouts/web-layout'
+import { AccountStatementPage } from './web/pages/account-statement-page'
+import { AssistantPage } from './web/pages/assistant-page'
+import { CartPage } from './web/pages/cart-page'
+import { CatalogPage } from './web/pages/catalog-page'
+import { ForgotPasswordPage } from './web/pages/forgot-password-page'
+import { HomePage } from './web/pages/home-page'
+import { LoginPage } from './web/pages/login-page'
+import { OrdersPage } from './web/pages/orders-page'
+import { PartDetailPage } from './web/pages/part-detail-page'
+import { ProfilePage } from './web/pages/profile-page'
+import { RegisterPage } from './web/pages/register-page'
 
-export function App() {
-  const [count, setCount] = useState<number>(0)
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      retry: 1,
+      staleTime: 30_000,
+    },
+  },
+})
 
+/**
+ * Definición de rutas públicas y privadas de la plataforma web cliente de Karsys.
+ */
+export function AppRoutes() {
   return (
-    <main className="mx-auto flex min-h-screen w-full max-w-4xl flex-col items-center justify-center gap-8 px-4 py-12 text-center font-sans">
-      <div className="flex items-center justify-center gap-6">
-        <img src={heroImg} width={120} height={126} alt="" className="rounded-lg" />
-        <img src={reactLogo} alt="React logo" className="h-12 w-12" />
-        <img src={viteLogo} alt="Vite logo" className="h-12 w-12" />
-      </div>
+    <Routes>
+      <Route element={<WebLayout />}>
+        {/* Rutas públicas */}
+        <Route path="/" element={<HomePage />} />
+        <Route path="/catalogo" element={<CatalogPage />} />
+        <Route path="/catalogo/:code" element={<PartDetailPage />} />
+        <Route path="/asistente" element={<AssistantPage />} />
+        <Route path="/carrito" element={<CartPage />} />
+        <Route path="/iniciar-sesion" element={<LoginPage />} />
+        <Route path="/crear-cuenta" element={<RegisterPage />} />
+        <Route path="/recuperar-contrasena" element={<ForgotPasswordPage />} />
 
-      <div className="space-y-2">
-        <h1 className="text-3xl font-bold text-brand-black dark:text-brand-white">
-          Get started
-        </h1>
-        <p className="text-sm text-brand-silver">
-          Edita <code>src/App.tsx</code> para comenzar con Karsys Motriz.
-        </p>
-      </div>
+        {/* Rutas privadas del portal de clientes */}
+        <Route
+          path="/mis-pedidos"
+          element={
+            <ProtectedRoute>
+              <OrdersPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/estado-de-cuenta"
+          element={
+            <ProtectedRoute>
+              <AccountStatementPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/mi-perfil"
+          element={
+            <ProtectedRoute>
+              <ProfilePage />
+            </ProtectedRoute>
+          }
+        />
 
-      <button
-        type="button"
-        onClick={() => setCount((prev) => prev + 1)}
-        className="rounded-md bg-brand-primary px-5 py-2.5 text-sm font-semibold text-brand-white transition-colors hover:bg-brand-primary-hover"
-      >
-        Count is {count}
-      </button>
-    </main>
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Route>
+    </Routes>
+  )
+}
+
+/**
+ * Componente raíz de la aplicación web cliente de Karsys.
+ */
+export function App() {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <ClientSessionProvider>
+        <BrowserRouter>
+          <AppRoutes />
+        </BrowserRouter>
+      </ClientSessionProvider>
+    </QueryClientProvider>
   )
 }
 
