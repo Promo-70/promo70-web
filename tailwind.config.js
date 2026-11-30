@@ -15,12 +15,13 @@ export default {
       },
       colors: {
         brand: {
-          primary: 'var(--brand-primary)',
-          'primary-hover': 'var(--brand-primary-hover)',
-          secondary: 'var(--brand-secondary)',
-          silver: 'var(--brand-silver)',
-          white: 'var(--brand-white)',
-          black: 'var(--brand-black)',
+          primary: 'rgb(var(--brand-primary-rgb) / <alpha-value>)',
+          'primary-hover':
+            'rgb(var(--brand-primary-hover-rgb) / <alpha-value>)',
+          secondary: 'rgb(var(--brand-secondary-rgb) / <alpha-value>)',
+          silver: 'rgb(var(--brand-silver-rgb) / <alpha-value>)',
+          white: 'rgb(var(--brand-white-rgb) / <alpha-value>)',
+          black: 'rgb(var(--brand-black-rgb) / <alpha-value>)',
         },
       },
     },
