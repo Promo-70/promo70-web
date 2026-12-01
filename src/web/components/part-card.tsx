@@ -203,6 +203,7 @@ export function PartCard({ part, onAddToCart }: PartCardProps) {
           priceUsd={part.priceUsd}
           exchangeRate={CURRENT_BCV_RATE}
           showRateDate={false}
+          nullPriceLabel="Precio por confirmar"
         />
 
         {part.priceUsd === null ? (
@@ -212,7 +213,7 @@ export function PartCard({ part, onAddToCart }: PartCardProps) {
           >
             <span className="inline-flex skew-x-12 items-center gap-1.5">
               <FileText className="h-3.5 w-3.5" aria-hidden="true" />
-              Cotizar
+              Solicitar cotización
             </span>
           </Link>
         ) : (

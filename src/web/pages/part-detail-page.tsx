@@ -37,13 +37,7 @@ import {
   isPromotionActive,
   normalizeCode,
 } from '../../shared/data/mock-catalog'
-import {
-  convertUsdToVes,
-  formatDateVe,
-  formatUsd,
-  formatVes,
-  parseDecimal,
-} from '../../shared/utils/formatters'
+import { formatVes } from '../../shared/utils/formatters'
 import { useClientSession } from '../context/use-client-session'
 
 const CATEGORY_IMAGES: Record<string, string> = {
@@ -61,8 +55,8 @@ interface QuoteFormErrors {
   vehicleNote?: string
 }
 
-interface SubmittedQuote {
-  quoteNumber: string
+interface SubmittedQuoteRequest {
+  requestNumber: string
   createdAt: string
   customerName: string
   phone: string
@@ -70,8 +64,6 @@ interface SubmittedQuote {
   vehicleNote: string
   quantity: number
   notes: string
-  estimatedTotalUsd: string | null
-  estimatedTotalVes: string | null
 }
 
 /**
@@ -127,7 +119,7 @@ export function PartDetailPage() {
   const [quantity, setQuantity] = useState(1)
   const [justAdded, setJustAdded] = useState(false)
   const [showQuoteForm, setShowQuoteForm] = useState(
-    () => searchParams.get('cotizar') === '1' || part?.priceUsd === null,
+    () => part?.priceUsd === null && searchParams.get('cotizar') === '1',
   )
 
   const [customerName, setCustomerName] = useState(session?.fullName ?? '')
@@ -136,9 +128,8 @@ export function PartDetailPage() {
   const [vehicleNote, setVehicleNote] = useState(defaultVehicleText)
   const [notes, setNotes] = useState('')
   const [quoteErrors, setQuoteErrors] = useState<QuoteFormErrors>({})
-  const [submittedQuote, setSubmittedQuote] = useState<SubmittedQuote | null>(
-    null,
-  )
+  const [submittedQuote, setSubmittedQuote] =
+    useState<SubmittedQuoteRequest | null>(null)
 
   if (!part) {
     return (
@@ -196,17 +187,9 @@ export function PartDetailPage() {
 
     setQuoteErrors({})
 
-    const estimatedTotalUsd =
-      part.priceUsd !== null
-        ? (parseDecimal(part.priceUsd) * quantity).toFixed(2)
-        : null
-    const estimatedTotalVes = estimatedTotalUsd
-      ? convertUsdToVes(estimatedTotalUsd, CURRENT_BCV_RATE.rateVesPerUsd)
-      : null
-
     const numericSuffix = String((Date.now() % 8999) + 1000)
     setSubmittedQuote({
-      quoteNumber: `COT-2026-${numericSuffix}`,
+      requestNumber: `SOL-2026-${numericSuffix}`,
       createdAt: new Date().toISOString(),
       customerName: customerName.trim(),
       phone: phone.trim(),
@@ -214,14 +197,12 @@ export function PartDetailPage() {
       vehicleNote: vehicleNote.trim(),
       quantity,
       notes: notes.trim(),
-      estimatedTotalUsd,
-      estimatedTotalVes,
     })
   }
 
   const whatsappQuoteUrl = submittedQuote
     ? buildWhatsAppUrl(
-        `Hola Karsys, envío mi solicitud de cotización ${submittedQuote.quoteNumber}: ${submittedQuote.quantity}x ${part.name} (${part.code}) para ${submittedQuote.vehicleNote}. Cliente: ${submittedQuote.customerName} (${submittedQuote.phone}).`,
+        `Hola Karsys, envío mi solicitud de cotización ${submittedQuote.requestNumber} (pendiente de precio): ${submittedQuote.quantity}x ${part.name} (${part.code}) para ${submittedQuote.vehicleNote}. Cliente: ${submittedQuote.customerName} (${submittedQuote.phone}).`,
       )
     : buildWhatsAppUrl(
         `Hola Karsys, quiero solicitar cotización para ${quantity}x ${part.name} (${part.code}).`,
@@ -373,6 +354,7 @@ export function PartDetailPage() {
                 exchangeRate={CURRENT_BCV_RATE}
                 showRateDate
                 size="lg"
+                nullPriceLabel="Precio por confirmar"
               />
             </div>
 
@@ -450,62 +432,74 @@ export function PartDetailPage() {
 
               <div className="space-y-2.5 px-1">
                 {part.priceUsd !== null ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={!canAddToCart}
+                      onClick={handleAddToCart}
+                      className={`inline-flex w-full -skew-x-12 items-center justify-center rounded-md px-6 py-3.5 text-xs font-bold uppercase tracking-[0.14em] shadow-sm transition-colors ${
+                        canAddToCart
+                          ? 'bg-brand-primary text-brand-white hover:bg-brand-primary-hover'
+                          : 'cursor-not-allowed bg-brand-silver text-brand-white opacity-60'
+                      }`}
+                    >
+                      <span className="inline-flex skew-x-12 items-center gap-2">
+                        {justAdded ? (
+                          <>
+                            <Check className="h-4 w-4" aria-hidden="true" />
+                            Agregado al carrito
+                          </>
+                        ) : (
+                          <>
+                            <ShoppingCart
+                              className="h-4 w-4"
+                              aria-hidden="true"
+                            />
+                            {part.availability === 'AGOTADO'
+                              ? 'Agotado'
+                              : 'Agregar al carrito'}
+                          </>
+                        )}
+                      </span>
+                    </button>
+                    <p className="text-center text-xs text-brand-black/60">
+                      ¿Quieres cotizar varios repuestos? Agrégalos al{' '}
+                      <Link
+                        to="/carrito"
+                        className="font-bold text-brand-secondary hover:underline"
+                      >
+                        carrito
+                      </Link>{' '}
+                      y elige <strong>Cotizar estos repuestos</strong>.
+                    </p>
+                  </>
+                ) : (
                   <button
                     type="button"
-                    disabled={!canAddToCart}
-                    onClick={handleAddToCart}
-                    className={`inline-flex w-full -skew-x-12 items-center justify-center rounded-md px-6 py-3.5 text-xs font-bold uppercase tracking-[0.14em] shadow-sm transition-colors ${
-                      canAddToCart
-                        ? 'bg-brand-primary text-brand-white hover:bg-brand-primary-hover'
-                        : 'cursor-not-allowed bg-brand-silver text-brand-white opacity-60'
-                    }`}
+                    onClick={() => {
+                      setShowQuoteForm(true)
+                      setSubmittedQuote(null)
+                    }}
+                    className="inline-flex w-full -skew-x-12 items-center justify-center rounded-md border border-brand-secondary bg-brand-secondary px-6 py-3.5 text-xs font-bold uppercase tracking-[0.14em] text-brand-white shadow-sm transition-opacity hover:opacity-90"
                   >
                     <span className="inline-flex skew-x-12 items-center gap-2">
-                      {justAdded ? (
-                        <>
-                          <Check className="h-4 w-4" aria-hidden="true" />
-                          Agregado al carrito
-                        </>
-                      ) : (
-                        <>
-                          <ShoppingCart
-                            className="h-4 w-4"
-                            aria-hidden="true"
-                          />
-                          {part.availability === 'AGOTADO'
-                            ? 'Agotado'
-                            : 'Agregar al carrito'}
-                        </>
-                      )}
+                      <FileText className="h-4 w-4" aria-hidden="true" />
+                      Solicitar cotización
                     </span>
                   </button>
-                ) : null}
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowQuoteForm(true)
-                    setSubmittedQuote(null)
-                  }}
-                  className="inline-flex w-full -skew-x-12 items-center justify-center rounded-md border border-brand-secondary bg-brand-secondary px-6 py-3 text-xs font-bold uppercase tracking-[0.14em] text-brand-white shadow-sm transition-opacity hover:opacity-90"
-                >
-                  <span className="inline-flex skew-x-12 items-center gap-2">
-                    <FileText className="h-4 w-4" aria-hidden="true" />
-                    Solicitar cotización
-                  </span>
-                </button>
+                )}
               </div>
             </div>
           </div>
         </div>
 
-        {/* 3. Flujo simulado de solicitud de cotización (se abre limpio debajo o al venir de ?cotizar=1) */}
-        {showQuoteForm ? (
+        {/* 3. Solicitud de cotización SOLO para repuestos sin precio configurado */}
+        {part.priceUsd === null && showQuoteForm ? (
           <div className="mt-10">
             {submittedQuote ? (
               <section
                 role="status"
-                aria-label="Confirmación de cotización"
+                aria-label="Confirmación de solicitud de cotización"
                 className="overflow-hidden rounded-3xl border border-brand-secondary/35 bg-brand-white shadow-xl"
               >
                 <div
@@ -520,22 +514,25 @@ export function PartDetailPage() {
                       className="h-4 w-4 text-brand-secondary"
                       aria-hidden="true"
                     />
-                    Cotización registrada
+                    Solicitud recibida · pendiente de precio
                   </span>
                   <span className="rounded-full bg-brand-white/15 px-3 py-0.5 font-mono text-xs font-bold">
-                    {submittedQuote.quoteNumber}
+                    {submittedQuote.requestNumber}
                   </span>
                 </div>
 
                 <div className="space-y-4 p-6">
                   <p className="text-sm leading-relaxed text-brand-black/80">
                     ¡Gracias, <strong>{submittedQuote.customerName}</strong>!
-                    Registramos tu solicitud de cotización para{' '}
+                    Recibimos tu solicitud para{' '}
                     <strong>
                       {submittedQuote.quantity}x {part.name} ({part.code})
                     </strong>
-                    . Un asesor de Karsys confirmará disponibilidad y vigencia
-                    en breve.
+                    . Un asesor comercial verificará precio y disponibilidad;{' '}
+                    <strong>
+                      la vigencia comenzará cuando se emita la oferta formal
+                    </strong>
+                    .
                   </p>
 
                   <div className="grid grid-cols-1 gap-3 rounded-2xl bg-brand-silver/10 p-4 text-xs text-brand-black/80 sm:grid-cols-3">
@@ -560,13 +557,10 @@ export function PartDetailPage() {
                     </div>
                     <div>
                       <p className="font-bold uppercase tracking-wider text-brand-silver">
-                        Total estimado
+                        Estado de oferta
                       </p>
-                      <p className="mt-0.5 font-semibold text-brand-black">
-                        {submittedQuote.estimatedTotalUsd &&
-                        submittedQuote.estimatedTotalVes
-                          ? `${formatUsd(submittedQuote.estimatedTotalUsd)} (${formatVes(submittedQuote.estimatedTotalVes)})`
-                          : 'Por confirmar con asesor'}
+                      <p className="mt-0.5 font-semibold text-brand-secondary">
+                        Pendiente de precio · Vigencia al emitir oferta
                       </p>
                     </div>
                   </div>
@@ -592,7 +586,7 @@ export function PartDetailPage() {
                       onClick={() => setSubmittedQuote(null)}
                       className="rounded-full border border-brand-silver/50 px-4 py-2 text-xs font-bold text-brand-black transition-colors hover:border-brand-primary hover:text-brand-primary"
                     >
-                      Nueva cotización
+                      Nueva solicitud
                     </button>
                   </div>
                 </div>
@@ -607,15 +601,14 @@ export function PartDetailPage() {
                 <div className="flex items-start justify-between gap-3 border-b border-brand-silver/20 pb-4">
                   <div className="space-y-1">
                     <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-brand-secondary">
-                      Cotización en línea
+                      Precio por confirmar
                     </p>
                     <h2 className="text-lg font-bold text-brand-black">
                       Solicitar cotización para {part.code}
                     </h2>
                     <p className="text-xs text-brand-black/65">
-                      Recibe tu cotización con vigencia de 48 horas y tasa BCV
-                      referencial ({formatDateVe(CURRENT_BCV_RATE.effectiveDate)}
-                      ).
+                      Envía tu solicitud y un asesor te emitirá el precio
+                      actualizado. La vigencia inicia cuando se emite la oferta.
                     </p>
                   </div>
                   <button
@@ -917,6 +910,7 @@ export function PartDetailPage() {
                           priceUsd={rel.priceUsd}
                           exchangeRate={CURRENT_BCV_RATE}
                           size="sm"
+                          nullPriceLabel="Precio por confirmar"
                         />
                       </div>
                     </div>

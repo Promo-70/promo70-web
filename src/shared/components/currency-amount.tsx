@@ -11,23 +11,26 @@ interface CurrencyAmountProps {
   exchangeRate: ExchangeRate
   showRateDate?: boolean
   size?: 'sm' | 'md' | 'lg'
+  /** Texto mostrado cuando el repuesto aún no tiene precio configurado. */
+  nullPriceLabel?: string
 }
 
 /**
  * Presenta precios en USD y su equivalente en VES según tasa BCV vigente.
  * Si el repuesto no tiene precio configurado, oculta importes y muestra
- * el indicador «Solicitar cotización» (RF-04.3, RN-05, RN-19).
+ * el indicador configurado (RF-04.3, RN-05, RN-19).
  */
 export function CurrencyAmount({
   priceUsd,
   exchangeRate,
   showRateDate = false,
   size = 'md',
+  nullPriceLabel = 'Solicitar cotización',
 }: CurrencyAmountProps) {
   if (priceUsd === null) {
     return (
       <span className="inline-flex items-center rounded-md border border-brand-secondary/30 bg-brand-secondary/10 px-2.5 py-1 text-xs font-semibold text-brand-secondary">
-        Solicitar cotización
+        {nullPriceLabel}
       </span>
     )
   }
