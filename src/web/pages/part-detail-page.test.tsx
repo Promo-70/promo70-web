@@ -3,15 +3,33 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, test } from 'vitest'
 import { AppRoutes } from '../../App'
+import { MOCK_CATALOG_PARTS } from '../../shared/data/mock-catalog'
+import type { ClientSession } from '../../shared/types/domain'
 import { ClientSessionProvider } from '../context/client-session-context'
+import type { CartItem } from '../context/use-client-session'
 
-function renderAt(initialRoute: string) {
+const DEMO_SESSION: ClientSession = {
+  publicId: '019378a0-0001-7000-8000-000000000001',
+  fullName: 'Alondra León',
+  email: 'alondra.leon@gmail.com',
+  role: 'CLIENTE',
+  hasCreditAccount: true,
+  contactPermission: false,
+}
+
+function renderAppAt(
+  initialRoute: string,
+  options?: { session?: ClientSession | null; cartItems?: CartItem[] },
+) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
   return render(
     <QueryClientProvider client={client}>
-      <ClientSessionProvider initialSession={null}>
+      <ClientSessionProvider
+        initialSession={options?.session ?? null}
+        initialCartItems={options?.cartItems ?? []}
+      >
         <MemoryRouter initialEntries={[initialRoute]}>
           <AppRoutes />
         </MemoryRouter>
@@ -20,25 +38,107 @@ function renderAt(initialRoute: string) {
   )
 }
 
-describe('PartDetailPage (Ficha del repuesto y Solicitud de cotización)', () => {
-  test('muestra la ficha completa del repuesto y permite generar una cotización simulada', () => {
-    renderAt('/catalogo/TY-PF-1601')
+describe('Flujos de ficha, cotización desde carrito y repuesto sin precio', () => {
+  test('Recorrido 1: ficha con precio muestra solo Agregar al carrito (sin formulario de cotización) y pedido directo reconfirma cambios de tasa', () => {
+    const first = renderAppAt('/catalogo/TY-PF-1601')
 
     expect(
       screen.getByRole('heading', {
         name: /juego de pastillas de freno delanteras cerámicas/i,
       }),
     ).toBeInTheDocument()
-    expect(screen.getByText('04465-02220')).toBeInTheDocument()
-    expect(screen.getByText(/Toyota Corolla 2015/i)).toBeInTheDocument()
     expect(
-      screen.getByText(/Catálogo Oficial Akebono Latinoamérica/i),
+      screen.getByRole('button', { name: /agregar al carrito/i }),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: /solicitar cotización/i }),
+    ).not.toBeInTheDocument()
+    first.unmount()
+
+    renderAppAt('/carrito', {
+      session: DEMO_SESSION,
+      cartItems: [
+        { part: MOCK_CATALOG_PARTS[0], quantity: 1 },
+        { part: MOCK_CATALOG_PARTS[1], quantity: 1 },
+      ],
+    })
+
+    expect(
+      screen.getByRole('button', { name: /^hacer pedido$/i }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: /cotizar estos repuestos/i }),
     ).toBeInTheDocument()
 
-    // Abrir el formulario de cotización en línea
+    // Simular actualización de tasa BCV antes de confirmar
     fireEvent.click(
-      screen.getByRole('button', { name: /solicitar cotización/i }),
+      screen.getByRole('button', {
+        name: /simular cambio de tasa bcv antes de confirmar/i,
+      }),
     )
+
+    expect(
+      screen.getByText(/el total vigente cambió por actualización de tasa bcv/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: /confirmar pedido/i }),
+    ).toBeDisabled()
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /confirmar nuevo total vigente/i }),
+    )
+    expect(
+      screen.getByRole('button', { name: /confirmar pedido/i }),
+    ).toBeEnabled()
+  })
+
+  test('Recorrido 2: cotizar dos repuestos desde el carrito (12 h) y convertir a pedido conservando precio y tasa', () => {
+    renderAppAt('/carrito', {
+      session: DEMO_SESSION,
+      cartItems: [
+        { part: MOCK_CATALOG_PARTS[0], quantity: 1 },
+        { part: MOCK_CATALOG_PARTS[1], quantity: 1 },
+      ],
+    })
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /cotizar estos repuestos/i }),
+    )
+
+    const quoteRegion = screen.getByRole('region', {
+      name: /cotización de repuestos del carrito/i,
+    })
+    expect(quoteRegion).toBeInTheDocument()
+    expect(quoteRegion).toHaveTextContent(/COT-2026-\d{4}/)
+    expect(quoteRegion).toHaveTextContent(/vigente 12 horas/i)
+    expect(quoteRegion).toHaveTextContent('TY-PF-1601')
+    expect(quoteRegion).toHaveTextContent('TY-FA-1602')
+
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: /hacer pedido con esta cotización/i,
+      }),
+    )
+
+    expect(
+      screen.getByText(/precios y tasa congelados/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: /confirmar pedido con cotización/i }),
+    ).toBeInTheDocument()
+  })
+
+  test('Recorrido 3: bobina sin precio muestra Precio por confirmar y registra Solicitud recibida · pendiente de precio', () => {
+    renderAppAt('/catalogo/TY-BO-2004?cotizar=1')
+
+    expect(screen.getAllByText(/precio por confirmar/i).length).toBeGreaterThan(
+      0,
+    )
+    expect(
+      screen.getByRole('form', {
+        name: /formulario de solicitud de cotización/i,
+      }),
+    ).toBeInTheDocument()
 
     fireEvent.change(screen.getByLabelText(/nombre completo/i), {
       target: { value: 'Alondra León' },
@@ -50,29 +150,15 @@ describe('PartDetailPage (Ficha del repuesto y Solicitud de cotización)', () =>
       screen.getByRole('button', { name: /generar solicitud de cotización/i }),
     )
 
-    const confirmation = screen.getByRole('status', {
-      name: /confirmación de cotización/i,
+    const status = screen.getByRole('status', {
+      name: /confirmación de solicitud de cotización/i,
     })
-    expect(confirmation).toBeInTheDocument()
-    expect(confirmation).toHaveTextContent(/COT-2026-\d{4}/)
-    expect(confirmation).toHaveTextContent('Alondra León')
+    expect(status).toHaveTextContent(/solicitud recibida · pendiente de precio/i)
+    expect(status).toHaveTextContent(
+      /la vigencia comenzará cuando se emita la oferta formal/i,
+    )
     expect(
       screen.getByRole('link', { name: /enviar por whatsapp/i }),
     ).toHaveAttribute('href', expect.stringContaining('wa.me'))
-  })
-
-  test('abre el formulario de cotización automáticamente cuando la ruta incluye ?cotizar=1', () => {
-    renderAt('/catalogo/TY-BO-2004?cotizar=1')
-
-    expect(
-      screen.getByRole('form', {
-        name: /formulario de solicitud de cotización/i,
-      }),
-    ).toBeInTheDocument()
-    expect(
-      screen.getByRole('heading', {
-        name: /solicitar cotización para TY-BO-2004/i,
-      }),
-    ).toBeInTheDocument()
   })
 })
