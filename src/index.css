@@ -35,71 +35,56 @@
 @tailwind utilities;
 
 :root {
-  /* Tokens Oficiales Karsys Motriz */
-  --brand-primary: #6b0f1a;
+  /* Tokens Oficiales Karsys Motriz (Tema Claro Obligatorio) */
+  --brand-primary: #7a1622;
   /* Vinotinto (Principal) */
-  --brand-primary-hover: #520b14;
-  --brand-secondary: #007a93;
-  /* Turquesa (Complementario) */
-  --brand-silver: #9ba3ab;
-  /* Gris Plateado */
+  --brand-primary-hover: #61111b;
+  --brand-secondary: #0d9488;
+  /* Turquesa (Contraste) */
+  --brand-silver: #64748b;
+  /* Gris neutro legible */
   --brand-white: #ffffff;
   /* Blanco */
-  --brand-black: #0a0a0a;
-  /* Negro */
+  --brand-black: #1e293b;
+  /* Texto oscuro principal */
 
-  /* Variables base de tema (Modo Claro) */
-  --text: #4b5563;
-  --text-h: var(--brand-black);
-  --bg: var(--brand-white);
-  --border: #e5e7eb;
-  --code-bg: #f3f4f6;
+  /* Variables base de tema (100% Claro) */
+  --text: #1e293b;
+  --text-h: #1e293b;
+  --bg: #f8f9fa;
+  --border: #e2e8f0;
+  --code-bg: #f1f5f9;
   --accent: var(--brand-primary);
-  --accent-bg: rgba(107, 15, 26, 0.08);
-  --accent-border: rgba(107, 15, 26, 0.35);
+  --accent-bg: rgba(122, 22, 34, 0.08);
+  --accent-border: rgba(122, 22, 34, 0.3);
   --shadow:
-    rgba(10, 10, 10, 0.08) 0 10px 15px -3px,
-    rgba(10, 10, 10, 0.04) 0 4px 6px -2px;
+    rgba(15, 23, 42, 0.06) 0 4px 12px -2px,
+    rgba(15, 23, 42, 0.04) 0 2px 6px -1px;
 
   --sans: 'gg sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --heading: 'gg sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --mono: ui-monospace, Consolas, monospace;
 
   font: 16px/150% var(--sans);
-  color-scheme: light dark;
-  color: var(--text);
-  background: var(--bg);
+  color-scheme: light only;
+  color: #1e293b;
+  background-color: #f8f9fa;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --text: var(--brand-silver);
-    --text-h: var(--brand-white);
-    --bg: var(--brand-black);
-    --border: #262626;
-    --code-bg: #171717;
-    --accent: #a81c2d;
-    --accent-bg: rgba(107, 15, 26, 0.25);
-    --accent-border: rgba(168, 28, 45, 0.5);
-    --shadow:
-      rgba(0, 0, 0, 0.5) 0 10px 15px -3px,
-      rgba(0, 0, 0, 0.3) 0 4px 6px -2px;
-  }
-}
-
 * {
   box-sizing: border-box;
 }
 
+html,
 body {
   margin: 0;
   font-family: var(--sans);
-  background-color: var(--bg);
-  color: var(--text);
+  background-color: #f8f9fa;
+  color: #1e293b;
 }
 
 #root {

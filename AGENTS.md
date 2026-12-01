@@ -200,3 +200,8 @@ Cuando operes en los repositorios web (`promo70-web` y `promo70-backoffice`), pr
 4. **Montos como Texto (`Decimal`):** Al consumir o simular respuestas de `/graphql`, tratar los precios y tasas como `string` o convertirlos de forma controlada al formatear (`$XX.XX` / `Bs. XX,XX`), evitando aritmética flotante sin redondeo.
 5. **Diseño Adaptable (`RNF-05`):** Toda pantalla (tanto de Web Cliente como de Backoffice) debe renderizar sin desbordamiento horizontal desde `360px` de ancho.
 6. **Pruebas:** Todo componente con lógica de negocio o validación debe contar con pruebas unitarias en **Vitest** (`*.test.tsx`) y flujos críticos cubiertos en **Playwright** apuntando únicamente al entorno `dev`.
+
+## Reglas de Arquitectura UI (`promo70-web` y `promo70-backoffice`)
+- Antes de crear o modificar cualquier pantalla, ruta o componente, lee `docs/architecture/ui-architecture.md`.
+- Ubica las vistas públicas/B2B (`WEB-01` a `WEB-09`) en `src/web`, las administrativas (`BO-01` a `BO-12`) en `src/backoffice` y los componentes compartidos en `src/common`.
+- Cumple estrictamente las reglas: ocultar costos y ubicaciones físicas al público (`RN-19`), distinguir pagos reportados vs verificados (`RN-07`), etiquetar sugerencias de IA (`RN-18`), mostrar precios duales USD/VES con tasa BCV y usar `UUIDv7` para idempotencia.
