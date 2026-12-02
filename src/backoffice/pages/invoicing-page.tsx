@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react'
 import { useMemo, useState, type FormEvent } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import {
   convertUsdToVes,
   formatUsd,
@@ -31,31 +32,90 @@ export function InvoicingPage() {
   const { bcvRate } = useBackofficeAuth()
   const {
     invoices,
+    payments,
     prefilledCreditNote,
     clearPrefilledCreditNote,
     toggleInvoiceIgtf,
     emitInvoice,
     emitFiscalNote,
   } = useBackofficeData()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const invoiceParam = searchParams.get('invoice')?.trim() ?? ''
+  const orderParam = searchParams.get('order')?.trim() ?? ''
+  const actionParam = searchParams.get('action')?.trim() ?? ''
+  const fromParam = searchParams.get('from')?.trim() ?? ''
+
+  const matchedOrderInvoice = useMemo(
+    () =>
+      orderParam
+        ? (invoices.find(
+            (inv) =>
+              inv.status === 'EMITIDA' &&
+              inv.orderNumber.toLowerCase() === orderParam.toLowerCase(),
+          ) ?? null)
+        : null,
+    [invoices, orderParam],
+  )
+
   const [activeTab, setActiveTab] = useState<InvoicingTab>(() =>
-    prefilledCreditNote ? 'EMITIDAS' : 'POR_FACTURAR',
+    prefilledCreditNote || invoiceParam || orderParam
+      ? 'EMITIDAS'
+      : 'POR_FACTURAR',
   )
   const [notice, setNotice] = useState<string | null>(null)
 
   // Buscador y paginación en Facturas Emitidas
-  const [issuedSearch, setIssuedSearch] = useState('')
+  const [issuedSearch, setIssuedSearch] = useState(
+    () => invoiceParam || orderParam,
+  )
   const [pageSize, setPageSize] = useState<InvoicingPageSize>(50)
   const [currentPage, setCurrentPage] = useState(1)
 
   // Modal de Detalle Fiscal
   const [detailInvoice, setDetailInvoice] =
-    useState<FiscalInvoiceRecord | null>(null)
+    useState<FiscalInvoiceRecord | null>(() =>
+      invoiceParam
+        ? (invoices.find(
+            (inv) =>
+              inv.invoiceNumber.toLowerCase() === invoiceParam.toLowerCase(),
+          ) ?? null)
+        : null,
+    )
 
   // Modal de Nota de Crédito / Débito
-  const [noteTarget, setNoteTarget] = useState<FiscalInvoiceRecord | null>(null)
+  const [noteTarget, setNoteTarget] = useState<FiscalInvoiceRecord | null>(() =>
+    actionParam === 'credit_note' ? matchedOrderInvoice : null,
+  )
   const [noteType, setNoteType] = useState<'NC' | 'ND'>('NC')
-  const [noteAmountUsd, setNoteAmountUsd] = useState('15.00')
-  const [noteReason, setNoteReason] = useState('')
+  const [noteAmountUsd, setNoteAmountUsd] = useState(() =>
+    actionParam === 'credit_note' && matchedOrderInvoice
+      ? matchedOrderInvoice.totalUsd
+      : '15.00',
+  )
+  const [noteReason, setNoteReason] = useState(() =>
+    actionParam === 'credit_note' && matchedOrderInvoice
+      ? `Reembolso por quiebre de stock concurrente en mostrador (Pedido ${matchedOrderInvoice.orderNumber})`
+      : '',
+  )
+
+  const orderActionKey = `${orderParam}|${actionParam}`
+  const [prevOrderActionKey, setPrevOrderActionKey] = useState(orderActionKey)
+  if (orderActionKey !== prevOrderActionKey) {
+    setPrevOrderActionKey(orderActionKey)
+    if (orderParam) {
+      setActiveTab('EMITIDAS')
+      setIssuedSearch(orderParam)
+      setCurrentPage(1)
+      if (actionParam === 'credit_note' && matchedOrderInvoice) {
+        setNoteTarget(matchedOrderInvoice)
+        setNoteType('NC')
+        setNoteAmountUsd(matchedOrderInvoice.totalUsd)
+        setNoteReason(
+          `Reembolso por quiebre de stock concurrente en mostrador (Pedido ${matchedOrderInvoice.orderNumber})`,
+        )
+      }
+    }
+  }
 
   const pendingInvoices = invoices.filter(
     (inv) => inv.status === 'POR_FACTURAR',
@@ -148,16 +208,24 @@ export function InvoicingPage() {
             Facturación Fiscal y Notas de Crédito/Débito
           </h1>
           <p className="mt-0.5 text-sm text-slate-600">
-            Emisión fiscal inmutable, cálculo dual de IVA (16%) / IGTF (3%) y
-            notas de crédito/débito vinculadas.
+            Emisión de facturas fiscales y gestión de notas de crédito y débito.
           </p>
         </div>
 
-        <div
-          role="tablist"
-          aria-label="Secciones de Facturación"
-          className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-1"
-        >
+        <div className="flex flex-wrap items-center gap-2.5">
+          {fromParam === 'caja' && (
+            <Link
+              to="/admin/finanzas/caja"
+              className="rounded-lg border border-[#7A1622] bg-white px-3 py-1.5 text-xs font-semibold text-[#7A1622] transition-colors hover:bg-[#7A1622]/5"
+            >
+              ← Volver a Conciliación
+            </Link>
+          )}
+          <div
+            role="tablist"
+            aria-label="Secciones de Facturación"
+            className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-1"
+          >
           {(
             [
               {
@@ -188,6 +256,7 @@ export function InvoicingPage() {
               </button>
             )
           })}
+          </div>
         </div>
       </div>
 
@@ -313,8 +382,8 @@ export function InvoicingPage() {
       {activeTab === 'EMITIDAS' && (
         <div className="space-y-4">
           {/* Buscador compacto */}
-          <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-            <div className="relative max-w-md">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+            <div className="relative min-w-[240px] flex-1 max-w-md">
               <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
               <input
                 type="search"
@@ -327,9 +396,23 @@ export function InvoicingPage() {
                 className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#7A1622] focus:outline-none focus:ring-2 focus:ring-[#7A1622]/15"
               />
             </div>
+
+            {invoiceParam && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchParams({})
+                  setIssuedSearch('')
+                  setCurrentPage(1)
+                }}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Mostrar todas las facturas
+              </button>
+            )}
           </div>
 
-          <div className="space-y-3">
+          <div className="max-h-[55vh] space-y-3 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50/50 p-3 pr-1">
             {paginatedIssued.map((inv) => (
               <div
                 key={inv.id}
@@ -583,6 +666,69 @@ export function InvoicingPage() {
                 ))}
               </div>
             )}
+
+            {/* Pagos Reportados y Conciliados */}
+            {(() => {
+              const linkedPayments = payments.filter(
+                (p) =>
+                  p.invoiceNumber === detailInvoice.invoiceNumber ||
+                  p.orderNumber === detailInvoice.orderNumber,
+              )
+              return (
+                <div className="space-y-2 rounded-xl border border-slate-200 bg-[#F8F9FA] p-3.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="font-bold text-slate-900">
+                      Pagos Reportados y Conciliados ({linkedPayments.length})
+                    </p>
+                    <Link
+                      to={`/admin/finanzas/caja?invoice=${encodeURIComponent(detailInvoice.invoiceNumber)}`}
+                      className="font-semibold text-[#0D9488] hover:underline"
+                    >
+                      Ver pagos en Conciliación →
+                    </Link>
+                  </div>
+                  {linkedPayments.length === 0 ? (
+                    <p className="text-[11px] text-slate-500">
+                      No hay abonos reportados vinculados aún a este documento.
+                    </p>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {linkedPayments.map((lp) => (
+                        <div
+                          key={lp.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2"
+                        >
+                          <div>
+                            <p className="font-semibold text-slate-900">
+                              {lp.method} · Ref.{' '}
+                              <span className="font-mono">{lp.reference}</span>
+                            </p>
+                            <p className="text-[11px] text-slate-500">
+                              {lp.bank} ·{' '}
+                              {lp.status === 'VERIFIED'
+                                ? 'Conciliado'
+                                : lp.status === 'OBSERVED'
+                                  ? 'Observado'
+                                  : 'Por Verificar'}
+                            </p>
+                          </div>
+                          <div className="text-right tabular-nums">
+                            <p className="font-bold text-slate-900">
+                              {formatUsd(lp.reportedUsd)}
+                            </p>
+                            <p className="text-[11px] font-semibold text-[#0D9488]">
+                              {formatVes(
+                                convertUsdToVes(lp.reportedUsd, bcvRate.rate),
+                              )}
+                            </p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )
+            })()}
 
             <div className="flex justify-end pt-1">
               <button

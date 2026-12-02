@@ -63,6 +63,7 @@ export type WebOrderStatus =
   | 'LISTO_PICKING'
   | 'EN_PREPARACION'
   | 'DESPACHADO'
+  | 'INCIDENCIA_STOCK'
 
 export interface OrderPickingItem {
   sku: string
@@ -84,4 +85,6 @@ export interface WebOrder {
   items: OrderPickingItem[]
   courier?: string
   trackingNumber?: string
+  incidentNote?: string
+  incidentSku?: string
 }

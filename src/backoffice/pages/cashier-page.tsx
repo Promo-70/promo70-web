@@ -4,12 +4,14 @@ import {
   Eye,
   Lock,
   RefreshCw,
+  Search,
   ShieldCheck,
   Wallet,
   X,
   XCircle,
 } from 'lucide-react'
 import { useMemo, useState, type FormEvent } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import { HomologatedErrorAlert } from '../../common/components/homologated-error-alert'
 import { PaymentStatusBadge } from '../../common/components/status-badges'
 import type {
@@ -29,6 +31,8 @@ import type { ReportedPayment } from '../types/finance'
 
 type CashierTab = 'CONCILIACION' | 'ARQUEO' | 'BCV'
 type PaymentFilter = 'ALL' | PaymentVerificationStatus
+type CashierPageSize = 10 | 20 | 50
+const CASHIER_PAGE_SIZES: ReadonlyArray<CashierPageSize> = [10, 20, 50]
 
 interface ShiftClosingReceipt {
   closingNumber: string
@@ -99,8 +103,21 @@ export function CashierPage() {
     [offlineConflicts],
   )
 
+  const [searchParams, setSearchParams] = useSearchParams()
+  const invoiceFilterParam = searchParams.get('invoice')?.trim() ?? ''
+
   const [activeTab, setActiveTab] = useState<CashierTab>('CONCILIACION')
   const [paymentFilter, setPaymentFilter] = useState<PaymentFilter>('ALL')
+  const [prevInvoiceParam, setPrevInvoiceParam] = useState(invoiceFilterParam)
+  const [paymentSearch, setPaymentSearch] = useState(() => invoiceFilterParam)
+  const [pageSize, setPageSize] = useState<CashierPageSize>(10)
+  const [currentPage, setCurrentPage] = useState(1)
+
+  if (invoiceFilterParam !== prevInvoiceParam) {
+    setPrevInvoiceParam(invoiceFilterParam)
+    setPaymentSearch(invoiceFilterParam)
+    setCurrentPage(1)
+  }
   const [receiptPayment, setReceiptPayment] = useState<ReportedPayment | null>(
     null,
   )
@@ -125,11 +142,40 @@ export function CashierPage() {
   const [manualBcvRate, setManualBcvRate] = useState(bcvRate.rate)
 
   const filteredPayments = useMemo(() => {
-    if (paymentFilter === 'ALL') {
-      return payments
-    }
-    return payments.filter((p) => p.status === paymentFilter)
-  }, [payments, paymentFilter])
+    const qText = paymentSearch.trim().toLowerCase()
+    return payments.filter((p) => {
+      if (paymentFilter !== 'ALL' && p.status !== paymentFilter) {
+        return false
+      }
+      if (qText) {
+        const matchesSearch =
+          (p.invoiceNumber?.toLowerCase().includes(qText) ?? false) ||
+          p.orderNumber.toLowerCase().includes(qText) ||
+          p.customerName.toLowerCase().includes(qText) ||
+          p.reference.toLowerCase().includes(qText)
+        if (!matchesSearch) {
+          return false
+        }
+      }
+      return true
+    })
+  }, [payments, paymentFilter, paymentSearch])
+
+  const totalPaymentsCount = filteredPayments.length
+  const totalPaymentPages = Math.max(1, Math.ceil(totalPaymentsCount / pageSize))
+  const safePaymentPage = Math.min(currentPage, totalPaymentPages)
+  const paymentStartIndex = (safePaymentPage - 1) * pageSize
+  const paginatedPayments = useMemo(
+    () =>
+      filteredPayments.slice(paymentStartIndex, paymentStartIndex + pageSize),
+    [filteredPayments, paymentStartIndex, pageSize],
+  )
+  const showingPaymentsFrom =
+    totalPaymentsCount === 0 ? 0 : paymentStartIndex + 1
+  const showingPaymentsTo = Math.min(
+    paymentStartIndex + pageSize,
+    totalPaymentsCount,
+  )
 
   const rateNumber = Math.max(0.01, Number(bcvRate.rate) || 1)
   const totalBsFromInstruments = 18450 + 84320 + 52190
@@ -356,28 +402,66 @@ export function CashierPage() {
       {/* Tab 1: Conciliación de Pagos */}
       {activeTab === 'CONCILIACION' && (
         <div className="space-y-4">
-          <div className="flex flex-wrap gap-1.5">
-            {PAYMENT_FILTERS.map((filter) => {
-              const active = paymentFilter === filter.value
-              return (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs">
+            <div className="relative min-w-[260px] flex-1 sm:max-w-md">
+              <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+              <input
+                type="text"
+                value={paymentSearch}
+                onChange={(e) => {
+                  setPaymentSearch(e.target.value)
+                  if (invoiceFilterParam) {
+                    setSearchParams({})
+                  }
+                  setCurrentPage(1)
+                }}
+                placeholder="Buscar por N° factura, orden, cliente o referencia..."
+                className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#7A1622] focus:outline-none focus:ring-2 focus:ring-[#7A1622]/15"
+              />
+              {paymentSearch && (
                 <button
-                  key={filter.value}
                   type="button"
-                  onClick={() => setPaymentFilter(filter.value)}
-                  className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors ${
-                    active
-                      ? 'bg-[#7A1622] text-white'
-                      : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-                  }`}
+                  onClick={() => {
+                    setPaymentSearch('')
+                    if (invoiceFilterParam) {
+                      setSearchParams({})
+                    }
+                    setCurrentPage(1)
+                  }}
+                  aria-label="Limpiar búsqueda de pagos"
+                  className="absolute right-2 top-2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
                 >
-                  {filter.label}
+                  <X className="h-3.5 w-3.5" />
                 </button>
-              )
-            })}
+              )}
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {PAYMENT_FILTERS.map((filter) => {
+                const active = paymentFilter === filter.value
+                return (
+                  <button
+                    key={filter.value}
+                    type="button"
+                    onClick={() => {
+                      setPaymentFilter(filter.value)
+                      setCurrentPage(1)
+                    }}
+                    className={`rounded-full px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      active
+                        ? 'bg-[#7A1622] text-white'
+                        : 'border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                    }`}
+                  >
+                    {filter.label}
+                  </button>
+                )
+              })}
+            </div>
           </div>
 
-          <div className="space-y-3">
-            {filteredPayments.map((payment) => (
+          <div className="max-h-[55vh] space-y-3 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50/50 p-3 pr-1">
+            {paginatedPayments.map((payment) => (
               <div
                 key={payment.id}
                 className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
@@ -386,6 +470,25 @@ export function CashierPage() {
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono text-xs font-bold text-[#7A1622]">
                       {payment.orderNumber}
+                    </span>
+                    {payment.invoiceNumber && (
+                      <Link
+                        to={`/admin/finanzas/facturacion?invoice=${encodeURIComponent(payment.invoiceNumber)}&from=caja`}
+                        className="rounded border border-slate-200 bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-800 transition-colors hover:border-[#7A1622] hover:text-[#7A1622]"
+                      >
+                        Factura {payment.invoiceNumber}
+                      </Link>
+                    )}
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        payment.status === 'VERIFIED'
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : 'bg-amber-50 text-amber-800'
+                      }`}
+                    >
+                      {payment.status === 'VERIFIED'
+                        ? 'Aplicado a Factura'
+                        : 'Pendiente de aplicar'}
                     </span>
                     <PaymentStatusBadge status={payment.status} />
                     {payment.isDuplicateReference && (
@@ -465,11 +568,70 @@ export function CashierPage() {
               </div>
             ))}
 
-            {filteredPayments.length === 0 && (
+            {paginatedPayments.length === 0 && (
               <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-500">
                 No hay pagos registrados en esta categoría.
               </div>
             )}
+          </div>
+
+          {/* Paginación fija debajo del contenedor con scroll */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-600 shadow-sm">
+            <span>
+              Mostrando{' '}
+              <strong className="text-slate-900">
+                {showingPaymentsFrom}–{showingPaymentsTo}
+              </strong>{' '}
+              de{' '}
+              <strong className="text-slate-900">{totalPaymentsCount}</strong>{' '}
+              pagos
+            </span>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="inline-flex items-center gap-1.5">
+                <span className="text-[11px] text-slate-500">Mostrar:</span>
+                <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+                  {CASHIER_PAGE_SIZES.map((size) => (
+                    <button
+                      key={size}
+                      type="button"
+                      onClick={() => {
+                        setPageSize(size)
+                        setCurrentPage(1)
+                      }}
+                      className={`rounded-md px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                        pageSize === size
+                          ? 'bg-[#7A1622] text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {size}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="inline-flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={safePaymentPage <= 1}
+                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  Anterior
+                </button>
+                <button
+                  type="button"
+                  disabled={safePaymentPage >= totalPaymentPages}
+                  onClick={() =>
+                    setCurrentPage((p) => Math.min(totalPaymentPages, p + 1))
+                  }
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  Siguiente
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}
@@ -711,7 +873,7 @@ export function CashierPage() {
               </button>
             </div>
 
-            <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50 p-8 text-center text-xs text-slate-600">
+            <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center text-xs text-slate-600">
               <Eye className="mb-2 h-8 w-8 text-[#0D9488]" />
               <p className="font-semibold text-slate-900">
                 {receiptPayment.receiptFileName}
@@ -720,6 +882,35 @@ export function CashierPage() {
                 {receiptPayment.method} · {receiptPayment.bank} ·{' '}
                 {formatUsd(receiptPayment.reportedUsd)}
               </p>
+            </div>
+
+            <div className="space-y-1.5 rounded-xl border border-slate-200 bg-[#F8F9FA] p-3.5 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500">Pedido origen:</span>
+                <span className="font-mono font-bold text-[#7A1622]">
+                  {receiptPayment.orderNumber}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500">Factura fiscal vinculada:</span>
+                <span className="font-mono font-bold text-slate-900">
+                  {receiptPayment.invoiceNumber ?? 'Por emitir'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500">Estado de aplicación:</span>
+                <span
+                  className={`font-semibold ${
+                    receiptPayment.status === 'VERIFIED'
+                      ? 'text-emerald-700'
+                      : 'text-amber-800'
+                  }`}
+                >
+                  {receiptPayment.status === 'VERIFIED'
+                    ? 'Aplicado a Factura'
+                    : 'Pendiente de aplicar'}
+                </span>
+              </div>
             </div>
 
             <button

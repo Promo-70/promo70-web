@@ -1,6 +1,5 @@
 import {
   AlertTriangle,
-  ArrowLeftRight,
   Bot,
   Check,
   CheckCircle2,
@@ -20,6 +19,7 @@ import {
   X,
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { HomologatedErrorAlert } from '../../common/components/homologated-error-alert'
 import { AiStatusBadge } from '../../common/components/status-badges'
 import type { AppError } from '../../common/types/operational'
@@ -31,11 +31,16 @@ import {
 } from '../../common/utils/currency'
 import { generateUuidV7 } from '../../common/utils/uuid'
 import { useBackofficeAuth } from '../components/backoffice-auth-store'
-import {
-  useBackofficeData,
-  type OfflineConflictRecord,
-} from '../components/backoffice-data-store'
+import { useBackofficeData } from '../components/backoffice-data-store'
+import { SearchableFilterCombobox } from '../components/searchable-filter-combobox'
 import type { CatalogProduct, PosCartItem } from '../types/operations'
+import {
+  extractCategoryOptions,
+  extractEngineOptionsForVehicle,
+  extractVehicleOptions,
+  matchesCategoryFilter,
+  matchesVehicleAndEngine,
+} from '../utils/vehicle-filters'
 
 interface PosReceipt {
   idempotencyKey: string
@@ -54,37 +59,10 @@ interface GeneratedQuote {
   formattedText: string
 }
 
-type PosCategory = 'Todos' | 'Frenos' | 'Filtros' | 'Suspensión' | 'Encendido'
-
-const CATEGORY_FILTERS: ReadonlyArray<PosCategory> = [
-  'Todos',
-  'Frenos',
-  'Filtros',
-  'Suspensión',
-  'Encendido',
-]
-
 const PAGE_SIZE_OPTIONS = [10, 20, 50] as const
 type PosPageSize = (typeof PAGE_SIZE_OPTIONS)[number]
 
 const MAX_SELLER_DISCOUNT = 10
-
-function matchesCategory(product: CatalogProduct, category: PosCategory): boolean {
-  if (category === 'Todos') {
-    return true
-  }
-  const text = `${product.sku} ${product.name}`.toLowerCase()
-  switch (category) {
-    case 'Frenos':
-      return text.includes('frn-') || text.includes('freno') || text.includes('pastilla')
-    case 'Filtros':
-      return text.includes('flt-') || text.includes('filtro') || text.includes('mantenimiento')
-    case 'Suspensión':
-      return text.includes('sus-') || text.includes('amortiguador') || text.includes('suspensi')
-    case 'Encendido':
-      return text.includes('elc-') || text.includes('bobina') || text.includes('encendido')
-  }
-}
 
 function summarizeLocation(location: string): string {
   const parts = location.split('·').map((p) => p.trim())
@@ -111,6 +89,7 @@ export function PosPage() {
   const { bcvRate, currencyMode, connectionStatus } = useBackofficeAuth()
   const {
     products,
+    stockRows,
     submitPosSale,
     offlinePosQueue,
     offlineConflicts,
@@ -119,15 +98,56 @@ export function PosPage() {
     registerPosAiAddHandler,
     resolveConflictReleaseWebReservation,
     resolveConflictSubstituteEquivalent,
-    resolveConflictRequestWarehouseTransfer,
+    resolveConflictConsolidatePhysicalSale,
+    resolveConflictBcvRate,
     sendConflictToFinanceApproval,
   } = useBackofficeData()
   const isOffline = connectionStatus === 'OFFLINE'
 
   const [searchQuery, setSearchQuery] = useState('')
-  const [selectedCategory, setSelectedCategory] = useState<PosCategory>('Todos')
+  const [categoryFilter, setCategoryFilter] = useState('ALL')
+  const [vehicleFilter, setVehicleFilter] = useState('ALL')
+  const [engineFilter, setEngineFilter] = useState('ALL')
   const [pageSize, setPageSize] = useState<PosPageSize>(50)
   const [currentPage, setCurrentPage] = useState(1)
+
+  const vehicleOptions = useMemo(
+    () => extractVehicleOptions(products),
+    [products],
+  )
+  const engineOptions = useMemo(
+    () => extractEngineOptionsForVehicle(products, vehicleFilter),
+    [products, vehicleFilter],
+  )
+  const categoryOptions = useMemo(
+    () => extractCategoryOptions(products),
+    [products],
+  )
+
+  const handleVehicleChange = (nextVehicle: string) => {
+    setVehicleFilter(nextVehicle)
+    if (nextVehicle !== 'ALL' && engineFilter !== 'ALL') {
+      const validEngines = extractEngineOptionsForVehicle(products, nextVehicle)
+      if (!validEngines.includes(engineFilter)) {
+        setEngineFilter('ALL')
+      }
+    }
+    setCurrentPage(1)
+  }
+
+  const sellableByCode = useMemo(() => {
+    const map = new Map<string, number>()
+    for (const row of stockRows) {
+      map.set(
+        row.sku,
+        Math.max(0, row.physicalTotal - row.reserved - row.damaged - row.custody),
+      )
+    }
+    return map
+  }, [stockRows])
+
+  const getSellableStock = (product: CatalogProduct): number =>
+    sellableByCode.get(product.sku) ?? product.stockAvailable
 
   // Cliente colapsable
   const [customerExpanded, setCustomerExpanded] = useState(false)
@@ -148,24 +168,76 @@ export function PosPage() {
   )
   const [copiedQuote, setCopiedQuote] = useState(false)
 
-  // Modal de Resolución de Conflictos Offline
-  const [activeConflict, setActiveConflict] =
-    useState<OfflineConflictRecord | null>(null)
+  // Cola offline colapsable y Modal de Resolución de Conflictos Offline
+  const [offlineQueueExpanded, setOfflineQueueExpanded] = useState(false)
+  const [conflictModalOpen, setConflictModalOpen] = useState(false)
+  const [conflictIndex, setConflictIndex] = useState(0)
   const [selectedReplacementSku, setSelectedReplacementSku] = useState('')
 
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState<AppError | null>(null)
   const [lastReceipt, setLastReceipt] = useState<PosReceipt | null>(null)
+  const [prevIsOffline, setPrevIsOffline] = useState(isOffline)
+  if (isOffline !== prevIsOffline) {
+    setPrevIsOffline(isOffline)
+    if (!isOffline && lastReceipt?.offlineQueued) {
+      setLastReceipt(null)
+    }
+  }
+
+  const getCompatibleEquivalents = (
+    originalSku: string,
+    requiredQty: number,
+  ): CatalogProduct[] => {
+    const original = products.find((p) => p.sku === originalSku)
+    if (!original) {
+      return []
+    }
+    const directEqSkus = new Set(original.equivalences.map((eq) => eq.sku))
+    const origCategoryPrefix = original.sku.split('-')[0] ?? ''
+    const origVehicles = original.compatibleVehicles.toLowerCase()
+
+    return products.filter((p) => {
+      if (!p.isActive || p.sku === originalSku) {
+        return false
+      }
+      if (getSellableStock(p) < requiredQty) {
+        return false
+      }
+      const isDirectEq =
+        directEqSkus.has(p.sku) ||
+        p.equivalences.some((eq) => eq.sku === originalSku)
+      const isSameApp =
+        p.sku.startsWith(origCategoryPrefix) &&
+        origVehicles
+          .split(/[,\s/]+/)
+          .some((tok) => tok.length > 3 && p.compatibleVehicles.toLowerCase().includes(tok))
+      return isDirectEq || isSameApp
+    })
+  }
 
   const pendingReviewConflicts = useMemo(
     () => offlineConflicts.filter((c) => c.status === 'PENDING_REVIEW'),
     [offlineConflicts],
   )
 
+  const safeConflictIndex = Math.min(
+    conflictIndex,
+    Math.max(0, pendingReviewConflicts.length - 1),
+  )
+  const activeConflict = conflictModalOpen
+    ? (pendingReviewConflicts[safeConflictIndex] ?? null)
+    : null
+
   const filteredProducts = useMemo(() => {
     const query = searchQuery.trim().toLowerCase()
     return products
-      .filter((p) => p.isActive && matchesCategory(p, selectedCategory))
+      .filter(
+        (p) =>
+          p.isActive &&
+          matchesCategoryFilter(p, categoryFilter) &&
+          matchesVehicleAndEngine(p, vehicleFilter, engineFilter),
+      )
       .filter((p) => {
         if (!query) {
           return true
@@ -178,7 +250,7 @@ export function PosPage() {
           p.compatibleVehicles.toLowerCase().includes(query)
         )
       })
-  }, [products, searchQuery, selectedCategory])
+  }, [products, searchQuery, categoryFilter, vehicleFilter, engineFilter])
 
   const totalCatalogCount = filteredProducts.length
   const totalPages = Math.max(1, Math.ceil(totalCatalogCount / pageSize))
@@ -454,42 +526,59 @@ export function PosPage() {
         </div>
       )}
 
-      {offlinePosQueue.length > 0 && (
-        <section className="space-y-2.5 rounded-xl border border-amber-300 bg-amber-50/60 p-4 shadow-sm">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Clock className="h-4 w-4 text-amber-700" />
-              <h2 className="text-xs font-bold uppercase tracking-wider text-amber-900">
-                Cola Offline Pendiente ({offlinePosQueue.length})
-              </h2>
-            </div>
-            <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
-              En espera de red
-            </span>
-          </div>
-          <div className="grid gap-2 md:grid-cols-2">
-            {offlinePosQueue.map((tx) => (
-              <div
-                key={tx.idempotencyKey}
-                className="flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-white px-3.5 py-2.5 text-xs"
-              >
-                <div className="min-w-0">
-                  <p className="font-mono text-[11px] font-bold text-[#7A1622]">
-                    {tx.idempotencyKey}
-                  </p>
-                  <p className="truncate font-semibold text-slate-900">
-                    {tx.customerName} · {pluralizeItems(tx.items.length)} (
-                    {formatUsd(tx.totalUsd)})
-                  </p>
-                </div>
-                <span className="shrink-0 rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-semibold text-amber-800">
-                  En espera de red
+      {offlinePosQueue.length > 0 && (() => {
+        const totalOfflineEstimated = offlinePosQueue
+          .reduce((sum, tx) => sum + (Number(tx.totalUsd) || 0), 0)
+          .toFixed(2)
+        return (
+          <section className="rounded-xl border border-amber-300 bg-amber-50/70 px-4 py-2.5 shadow-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 text-amber-900">
+                <Clock className="h-4 w-4 shrink-0 text-amber-700" />
+                <span>
+                  <strong>
+                    Cola Offline Pendiente: {offlinePosQueue.length} preventa(s)
+                    en espera de red
+                  </strong>{' '}
+                  (Total estimado:{' '}
+                  <strong>{formatUsd(totalOfflineEstimated)}</strong>)
                 </span>
               </div>
-            ))}
-          </div>
-        </section>
-      )}
+              <button
+                type="button"
+                onClick={() => setOfflineQueueExpanded((prev) => !prev)}
+                className="rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+              >
+                {offlineQueueExpanded ? 'Ocultar detalle' : 'Ver detalle'}
+              </button>
+            </div>
+
+            {offlineQueueExpanded && (
+              <div className="mt-2.5 max-h-40 space-y-1.5 overflow-y-auto border-t border-amber-200 pt-2">
+                {offlinePosQueue.map((tx) => (
+                  <div
+                    key={tx.idempotencyKey}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-white px-3 py-1.5 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-mono text-[11px] font-bold text-[#7A1622]">
+                        {tx.idempotencyKey}
+                      </span>{' '}
+                      <span className="font-medium text-slate-800">
+                        · {tx.customerName} · {pluralizeItems(tx.items.length)}{' '}
+                        ({formatUsd(tx.totalUsd)})
+                      </span>
+                    </div>
+                    <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                      En espera de red
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )
+      })()}
 
       {pendingReviewConflicts.length > 0 && (
         <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-300 bg-red-50 p-4 shadow-sm">
@@ -510,9 +599,17 @@ export function PosPage() {
           <button
             type="button"
             onClick={() => {
+              setConflictIndex(0)
+              setConflictModalOpen(true)
               const first = pendingReviewConflicts[0]
-              setActiveConflict(first)
-              setSelectedReplacementSku(products[0]?.sku ?? '')
+              const firstIssue = first?.stockIssues[0]
+              const eqs = firstIssue
+                ? getCompatibleEquivalents(
+                    firstIssue.sku,
+                    firstIssue.requestedQty,
+                  )
+                : []
+              setSelectedReplacementSku(eqs[0]?.sku ?? '')
             }}
             className="rounded-lg bg-[#7A1622] px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-[#61111B]"
           >
@@ -533,22 +630,42 @@ export function PosPage() {
           <div className="flex items-start gap-2.5">
             <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#0D9488]" />
             <div className="space-y-0.5">
-              <p className="font-bold text-slate-900">
-                {lastReceipt.actionType === 'COBRO_DIRECTO'
-                  ? 'Cobro procesado'
-                  : 'Cotización / Reserva guardada'}{' '}
-                — {lastReceipt.customerName}
-              </p>
-              <p>
-                Total: <strong>{formatUsd(lastReceipt.totalUsd)}</strong> (
-                <span className="font-semibold text-[#0D9488]">
-                  {formatVes(lastReceipt.totalVes)}
-                </span>
-                ) ·{' '}
-                {lastReceipt.offlineQueued
-                  ? 'Guardado en cola local sin conexión'
-                  : 'Registrado y enviado a Inventario y Facturación'}
-              </p>
+              {lastReceipt.offlineQueued ? (
+                <>
+                  <p className="font-bold text-slate-900">
+                    Pre-venta encolada sin conexión — {lastReceipt.customerName}
+                  </p>
+                  <p>
+                    Total estimado:{' '}
+                    <strong>{formatUsd(lastReceipt.totalUsd)}</strong> (
+                    <span className="font-semibold text-[#0D9488]">
+                      {formatVes(lastReceipt.totalVes)}
+                    </span>
+                    ) · Código{' '}
+                    <span className="font-mono font-bold text-[#7A1622]">
+                      {lastReceipt.idempotencyKey}
+                    </span>{' '}
+                    registrado en cola local (Sujeta a validación de inventario
+                    y emisión de factura fiscal al reconectar)
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="font-bold text-slate-900">
+                    {lastReceipt.actionType === 'COBRO_DIRECTO'
+                      ? 'Cobro procesado'
+                      : 'Cotización / Reserva guardada'}{' '}
+                    — {lastReceipt.customerName}
+                  </p>
+                  <p>
+                    Total: <strong>{formatUsd(lastReceipt.totalUsd)}</strong> (
+                    <span className="font-semibold text-[#0D9488]">
+                      {formatVes(lastReceipt.totalVes)}
+                    </span>
+                    ) · Registrado y enviado a Inventario y Facturación
+                  </p>
+                </>
+              )}
             </div>
           </div>
           <button
@@ -580,27 +697,39 @@ export function PosPage() {
               />
             </div>
 
-            <div className="flex flex-wrap gap-1.5">
-              {CATEGORY_FILTERS.map((cat) => {
-                const active = selectedCategory === cat
-                return (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => {
-                      setSelectedCategory(cat)
-                      setCurrentPage(1)
-                    }}
-                    className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors ${
-                      active
-                        ? 'bg-[#7A1622] text-white'
-                        : 'border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                    }`}
-                  >
-                    {cat}
-                  </button>
-                )
-              })}
+            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
+              <SearchableFilterCombobox
+                options={vehicleOptions}
+                value={vehicleFilter}
+                allLabel="Todos los vehículos"
+                placeholder="Buscar vehículo..."
+                ariaLabel="Filtrar por vehículo"
+                onChange={handleVehicleChange}
+              />
+
+              <SearchableFilterCombobox
+                options={engineOptions}
+                value={engineFilter}
+                allLabel="Todas las motorizaciones"
+                placeholder="Buscar motor..."
+                ariaLabel="Filtrar por motorización"
+                onChange={(nextEngine) => {
+                  setEngineFilter(nextEngine)
+                  setCurrentPage(1)
+                }}
+              />
+
+              <SearchableFilterCombobox
+                options={categoryOptions}
+                value={categoryFilter}
+                allLabel="Todas las categorías"
+                placeholder="Buscar categoría..."
+                ariaLabel="Filtrar por categoría"
+                onChange={(nextCat) => {
+                  setCategoryFilter(nextCat)
+                  setCurrentPage(1)
+                }}
+              />
             </div>
           </div>
 
@@ -632,8 +761,16 @@ export function PosPage() {
                       <MapPin className="h-3 w-3 text-[#7A1622]" />
                       {summarizeLocation(product.warehouseLocation)}
                     </span>
-                    <span className="font-semibold text-[#0D9488]">
-                      Stock: {product.stockAvailable}
+                    <span
+                      className={`font-semibold ${
+                        getSellableStock(product) === 0
+                          ? 'text-red-700'
+                          : 'text-[#0D9488]'
+                      }`}
+                    >
+                      {getSellableStock(product) === 0
+                        ? '0 disponibles'
+                        : `Stock: ${getSellableStock(product)}`}
                     </span>
                   </div>
                 </div>
@@ -650,14 +787,24 @@ export function PosPage() {
                     </p>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => addProductDirect(product, 'CONFIRMED')}
-                    className="inline-flex items-center gap-1 rounded-lg bg-[#7A1622] px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-[#61111B]"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>Agregar</span>
-                  </button>
+                  {getSellableStock(product) <= 0 ? (
+                    <button
+                      type="button"
+                      disabled
+                      className="inline-flex cursor-not-allowed items-center gap-1 rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1.5 text-[11px] font-semibold text-slate-400"
+                    >
+                      <span>Agotado</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => addProductDirect(product, 'CONFIRMED')}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#7A1622] px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-[#61111B]"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>Agregar</span>
+                    </button>
+                  )}
                 </div>
               </div>
             ))}
@@ -1075,30 +1222,66 @@ export function PosPage() {
           aria-labelledby="conflict-modal-title"
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-[1px]"
         >
-          <div className="w-full max-w-lg space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
-            <div className="flex items-start justify-between border-b border-slate-100 pb-3">
+          <div className="max-h-[90vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
               <div className="flex items-center gap-2">
-                <AlertTriangle className="h-5 w-5 text-[#7A1622]" />
+                <AlertTriangle className="h-5 w-5 shrink-0 text-[#7A1622]" />
                 <div>
-                  <h2
-                    id="conflict-modal-title"
-                    className="text-sm font-bold text-slate-900"
-                  >
-                    Resolución de Conflicto — Requiere revisión
-                  </h2>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2
+                      id="conflict-modal-title"
+                      className="text-sm font-bold text-slate-900"
+                    >
+                      Resolución de Conflicto — Requiere revisión
+                    </h2>
+                    <span className="rounded-full bg-[#7A1622]/10 px-2 py-0.5 text-[11px] font-bold text-[#7A1622]">
+                      Conflicto {safeConflictIndex + 1} de{' '}
+                      {pendingReviewConflicts.length}
+                    </span>
+                  </div>
                   <p className="font-mono text-[11px] text-slate-500">
                     ID: {activeConflict.id}
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setActiveConflict(null)}
-                aria-label="Cerrar modal de conflicto"
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              >
-                <X className="h-5 w-5" />
-              </button>
+              <div className="flex items-center gap-1.5">
+                {pendingReviewConflicts.length > 1 && (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={safeConflictIndex === 0}
+                      onClick={() =>
+                        setConflictIndex((idx) => Math.max(0, idx - 1))
+                      }
+                      className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      ← Anterior
+                    </button>
+                    <button
+                      type="button"
+                      disabled={
+                        safeConflictIndex >= pendingReviewConflicts.length - 1
+                      }
+                      onClick={() =>
+                        setConflictIndex((idx) =>
+                          Math.min(pendingReviewConflicts.length - 1, idx + 1),
+                        )
+                      }
+                      className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      Siguiente →
+                    </button>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setConflictModalOpen(false)}
+                  aria-label="Cerrar modal de conflicto"
+                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
             </div>
 
             <div className="space-y-3 text-xs">
@@ -1111,114 +1294,308 @@ export function PosPage() {
                 </p>
               </div>
 
-              {activeConflict.stockIssues.length > 0 && (
-                <div className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-3.5">
-                  <p className="font-bold text-amber-900">
-                    Conflicto de Existencias:
-                  </p>
-                  {activeConflict.stockIssues.map((issue) => (
-                    <p key={issue.sku} className="text-amber-900">
-                      • <strong>{issue.sku}</strong> ({issue.name}): solicitadas{' '}
-                      <strong>{issue.requestedQty}</strong> uds, vendible actual{' '}
-                      <strong>{issue.availableSellable}</strong> uds.
+              {activeConflict.conflictingOrderNumber && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#0D9488]/30 bg-[#0D9488]/5 p-3">
+                  <div>
+                    <p className="text-[11px] font-bold uppercase tracking-wide text-[#0D9488]">
+                      Origen del Choque
                     </p>
-                  ))}
+                    <p className="mt-0.5 text-xs text-slate-800">
+                      Choca con:{' '}
+                      <strong>
+                        Pedido Web {activeConflict.conflictingOrderNumber}
+                      </strong>{' '}
+                      · {activeConflict.conflictingCustomer} ·{' '}
+                      <span className="font-semibold text-emerald-700">
+                        {activeConflict.conflictingPaymentStatus}
+                      </span>
+                    </p>
+                  </div>
+                  <Link
+                    to={`/admin/ventas/pedidos?order=${encodeURIComponent(activeConflict.conflictingOrderNumber)}&from=pos`}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#0D9488]/40 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#0D9488] hover:bg-[#0D9488]/10"
+                  >
+                    Ver pedido web en Despacho →
+                  </Link>
+                </div>
+              )}
 
-                  <div className="space-y-2 pt-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        resolveConflictReleaseWebReservation(activeConflict.id)
-                        setActiveConflict(null)
-                      }}
-                      className="w-full rounded-lg bg-[#7A1622] px-3.5 py-2 text-left text-xs font-semibold text-white hover:bg-[#61111B]"
-                    >
-                      Liberar reserva web sin pago y confirmar venta
-                    </button>
+              {activeConflict.stockIssues.length > 0 && (() => {
+                const primaryIssue = activeConflict.stockIssues[0]
+                const compatibleEquivalents = getCompatibleEquivalents(
+                  primaryIssue.sku,
+                  primaryIssue.requestedQty,
+                )
+                const canReleaseWeb = activeConflict.stockIssues.every((issue) => {
+                  const row = stockRows.find((r) => r.sku === issue.sku)
+                  if (!row) {
+                    return false
+                  }
+                  const physicalReleasable = Math.max(
+                    0,
+                    row.physicalTotal - row.damaged - row.custody,
+                  )
+                  return physicalReleasable >= issue.requestedQty
+                })
+                const originalCartItem = activeConflict.transaction.items.find(
+                  (i) => i.sku === primaryIssue.sku,
+                )
+                const selectedReplacement = compatibleEquivalents.find(
+                  (p) => p.sku === selectedReplacementSku,
+                )
+                const previewItems = selectedReplacement
+                  ? activeConflict.transaction.items.map((item) =>
+                      item.sku === primaryIssue.sku
+                        ? {
+                            ...item,
+                            unitPriceUsd: selectedReplacement.priceUsd,
+                          }
+                        : item,
+                    )
+                  : []
+                const previewSubtotal = previewItems.reduce((acc, item) => {
+                  const discounted =
+                    Number(item.unitPriceUsd) * (1 - item.discountPercent / 100)
+                  return acc + discounted * item.quantity
+                }, 0)
+                const previewIva = Math.round(previewSubtotal * 0.16 * 100) / 100
+                const previewTotalUsd = (
+                  Math.round((previewSubtotal + previewIva) * 100) / 100
+                ).toFixed(2)
+                const previewTotalVes = convertUsdToVes(
+                  previewTotalUsd,
+                  bcvRate.rate,
+                )
 
-                    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-white p-2">
-                      <select
-                        aria-label="Seleccionar repuesto equivalente"
-                        value={selectedReplacementSku}
-                        onChange={(e) =>
-                          setSelectedReplacementSku(e.target.value)
-                        }
-                        className="min-w-[180px] flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
-                      >
-                        {products
-                          .filter(
-                            (p) =>
-                              p.isActive &&
-                              p.stockAvailable > 0 &&
-                              p.sku !== activeConflict.stockIssues[0]?.sku,
+                return (
+                  <div className="space-y-2.5 rounded-xl border border-amber-300 bg-amber-50 p-3.5">
+                    <p className="font-bold text-amber-900">
+                      Conflicto de Existencias:
+                    </p>
+                    {activeConflict.stockIssues.map((issue) => (
+                      <p key={issue.sku} className="text-amber-900">
+                        • <strong>{issue.sku}</strong> ({issue.name}): solicitadas{' '}
+                        <strong>{issue.requestedQty}</strong> uds, vendible actual{' '}
+                        <strong>{issue.availableSellable}</strong> uds.
+                      </p>
+                    ))}
+
+                    <div className="space-y-2 pt-2">
+                      <button
+                        type="button"
+                        disabled={!canReleaseWeb}
+                        onClick={() => {
+                          resolveConflictReleaseWebReservation(
+                            activeConflict.id,
                           )
-                          .slice(0, 12)
-                          .map((p) => (
-                            <option key={p.sku} value={p.sku}>
-                              {p.sku} — {p.name} (Stock: {p.stockAvailable})
-                            </option>
-                          ))}
-                      </select>
+                        }}
+                        className="w-full rounded-lg bg-[#7A1622] px-3.5 py-2 text-left text-xs font-semibold text-white hover:bg-[#61111B] disabled:cursor-not-allowed disabled:opacity-45"
+                      >
+                        {activeConflict.type === 'BOTH'
+                          ? 'Liberar reserva web sin pago (luego aprobar tasa)'
+                          : 'Liberar reserva web sin pago y confirmar venta'}
+                      </button>
+
+                      <div className="space-y-2 rounded-lg border border-slate-200 bg-white p-2.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <select
+                            aria-label="Seleccionar repuesto equivalente"
+                            value={selectedReplacementSku}
+                            onChange={(e) =>
+                              setSelectedReplacementSku(e.target.value)
+                            }
+                            disabled={compatibleEquivalents.length === 0}
+                            className="min-w-[180px] flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 disabled:bg-slate-100"
+                          >
+                            {compatibleEquivalents.length === 0 ? (
+                              <option value="">
+                                Sin equivalentes compatibles con stock suficiente
+                              </option>
+                            ) : (
+                              compatibleEquivalents.map((p) => (
+                                <option key={p.sku} value={p.sku}>
+                                  {p.sku} — {p.name} (Stock: {getSellableStock(p)}{' '}
+                                  · {formatUsd(p.priceUsd)})
+                                </option>
+                              ))
+                            )}
+                          </select>
+                          <button
+                            type="button"
+                            disabled={!selectedReplacement}
+                            onClick={() => {
+                              if (!selectedReplacement) {
+                                return
+                              }
+                              resolveConflictSubstituteEquivalent(
+                                activeConflict.id,
+                                primaryIssue.sku,
+                                selectedReplacement.sku,
+                              )
+                            }}
+                            className="rounded-lg bg-[#0D9488] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0B7D72] disabled:cursor-not-allowed disabled:opacity-45"
+                          >
+                            Sustituir por repuesto equivalente en stock
+                          </button>
+                        </div>
+
+                        {selectedReplacement && originalCartItem && (
+                          <div className="space-y-1 rounded-lg border border-[#0D9488]/25 bg-[#0D9488]/5 p-2.5 text-[11px] text-slate-700">
+                            <div className="flex justify-between">
+                              <span>Precio Unit. Original vs. Equivalente:</span>
+                              <span className="font-mono font-semibold text-slate-900">
+                                {formatUsd(originalCartItem.unitPriceUsd)} →{' '}
+                                <strong className="text-[#0D9488]">
+                                  {formatUsd(selectedReplacement.priceUsd)}
+                                </strong>
+                              </span>
+                            </div>
+                            <div className="flex justify-between">
+                              <span>Nuevo Subtotal USD:</span>
+                              <span className="font-mono font-semibold">
+                                {formatUsd(previewSubtotal)}
+                              </span>
+                            </div>
+                            <div className="flex justify-between">
+                              <span>IVA (16%):</span>
+                              <span className="font-mono font-semibold">
+                                {formatUsd(previewIva)}
+                              </span>
+                            </div>
+                            <div className="flex justify-between border-t border-[#0D9488]/20 pt-1 text-xs font-bold text-slate-900">
+                              <span>Nuevo Total a Cobrar:</span>
+                              <span className="font-mono">
+                                {formatUsd(previewTotalUsd)} ·{' '}
+                                <span className="text-[#0D9488]">
+                                  {formatVes(previewTotalVes)}
+                                </span>
+                              </span>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
                       <button
                         type="button"
                         onClick={() => {
-                          if (!selectedReplacementSku) {
-                            return
-                          }
-                          resolveConflictSubstituteEquivalent(
+                          resolveConflictConsolidatePhysicalSale(
                             activeConflict.id,
-                            activeConflict.stockIssues[0].sku,
-                            selectedReplacementSku,
                           )
-                          setActiveConflict(null)
                         }}
-                        className="rounded-lg bg-[#0D9488] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0B7D72]"
+                        className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-amber-400 bg-white px-3.5 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100/60"
                       >
-                        Sustituir por repuesto equivalente en stock
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        <span>
+                          Consolidar venta presencial (Marcar incidencia en
+                          pedido web)
+                        </span>
                       </button>
                     </div>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        resolveConflictRequestWarehouseTransfer(activeConflict.id)
-                        setActiveConflict(null)
-                      }}
-                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                    >
-                      <ArrowLeftRight className="h-3.5 w-3.5" />
-                      <span>Solicitar traslado de almacén</span>
-                    </button>
                   </div>
-                </div>
-              )}
+                )
+              })()}
 
               {(activeConflict.type === 'RATE' ||
-                activeConflict.type === 'BOTH') && (
-                <div className="space-y-2 rounded-xl border border-[#0D9488]/30 bg-[#0D9488]/10 p-3.5">
-                  <p className="font-bold text-slate-900">
-                    Conflicto de Tasa BCV:
-                  </p>
-                  <p className="text-slate-700">
-                    Tasa guardada en cola:{' '}
-                    <strong>Bs. {activeConflict.cachedBcvRate}</strong> → Tasa
-                    vigente:{' '}
-                    <strong className="text-[#0D9488]">
-                      Bs. {activeConflict.currentBcvRate}
-                    </strong>
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      sendConflictToFinanceApproval(activeConflict.id)
-                      setActiveConflict(null)
-                    }}
-                    className="w-full rounded-lg bg-[#0D9488] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0B7D72]"
-                  >
-                    Enviar a aprobación de Finanzas (Caja)
-                  </button>
-                </div>
-              )}
+                activeConflict.type === 'BOTH') && (() => {
+                const oldTotalBs = convertUsdToVes(
+                  activeConflict.transaction.totalUsd,
+                  activeConflict.cachedBcvRate,
+                )
+                const newTotalBs = convertUsdToVes(
+                  activeConflict.transaction.totalUsd,
+                  activeConflict.currentBcvRate,
+                )
+                const diffNum = Number(newTotalBs) - Number(oldTotalBs)
+                const diffSign = diffNum >= 0 ? '+' : '-'
+                const diffBsFormatted = formatVes(
+                  Math.abs(diffNum).toFixed(2),
+                )
+
+                return (
+                  <div className="space-y-3 rounded-xl border border-[#0D9488]/30 bg-[#0D9488]/10 p-3.5">
+                    <p className="font-bold text-slate-900">
+                      Conflicto de Tasa BCV:
+                    </p>
+
+                    <div className="space-y-1.5 rounded-lg border border-[#0D9488]/25 bg-white p-3 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-1">
+                        <span className="text-slate-600">
+                          Tasa al encolar:{' '}
+                          <strong className="font-mono text-slate-900">
+                            Bs. {activeConflict.cachedBcvRate} / USD
+                          </strong>
+                        </span>
+                        <span className="font-mono font-semibold text-slate-700">
+                          Total original: {formatVes(oldTotalBs)}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-1">
+                        <span className="text-slate-600">
+                          Tasa BCV vigente:{' '}
+                          <strong className="font-mono text-[#0D9488]">
+                            Bs. {activeConflict.currentBcvRate} / USD
+                          </strong>
+                        </span>
+                        <span className="font-mono font-semibold text-[#0D9488]">
+                          Nuevo total: {formatVes(newTotalBs)} · Diferencial:{' '}
+                          {diffSign}
+                          {diffBsFormatted}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          resolveConflictBcvRate(
+                            activeConflict.id,
+                            'keep_original_rate',
+                          )
+                        }
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-left text-xs font-semibold text-slate-800 hover:border-[#7A1622] hover:bg-slate-50"
+                      >
+                        <span className="block">
+                          Mantener tasa de contingencia (Bs.{' '}
+                          {activeConflict.cachedBcvRate})
+                        </span>
+                        <span className="mt-0.5 block text-[11px] font-normal text-slate-500">
+                          Para pagos en Bs. ya recibidos en mostrador.
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          resolveConflictBcvRate(
+                            activeConflict.id,
+                            'apply_current_rate',
+                          )
+                        }
+                        className="w-full rounded-lg bg-[#0D9488] px-3.5 py-2 text-left text-xs font-semibold text-white hover:bg-[#0B7D72]"
+                      >
+                        <span className="block">
+                          Actualizar a tasa BCV vigente (Bs.{' '}
+                          {activeConflict.currentBcvRate})
+                        </span>
+                        <span className="mt-0.5 block text-[11px] font-normal text-white/85">
+                          Recalcula el total en Bs. antes de emitir factura.
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sendConflictToFinanceApproval(activeConflict.id)
+                        }}
+                        className="w-full rounded-lg border border-[#0D9488]/30 bg-white/70 px-3.5 py-1.5 text-[11px] font-semibold text-[#0D9488] hover:bg-white"
+                      >
+                        Enviar a aprobación de Finanzas (Caja)
+                      </button>
+                    </div>
+                  </div>
+                )
+              })()}
             </div>
           </div>
         </div>

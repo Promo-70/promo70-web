@@ -253,7 +253,8 @@ export function BackofficeDataProvider({ children }: { children: ReactNode }) {
           }
 
           const cachedRate = tx.cachedBcvRate ?? bcvRate.rate
-          const hasRateDiff = cachedRate !== bcvRate.rate
+          const hasRateDiff =
+            Math.abs(Number(cachedRate) - Number(bcvRate.rate)) > 0.001
 
           if (stockIssues.length === 0 && !hasRateDiff) {
             applyPosTransactionOnline(tx)
@@ -272,6 +273,13 @@ export function BackofficeDataProvider({ children }: { children: ReactNode }) {
               stockIssues,
               cachedBcvRate: cachedRate,
               currentBcvRate: bcvRate.rate,
+              ...(stockIssues.length > 0
+                ? {
+                    conflictingOrderNumber: 'PED-2026-0152',
+                    conflictingCustomer: 'Carlos Mendoza (Tienda Web)',
+                    conflictingPaymentStatus: 'Pago Verificado',
+                  }
+                : {}),
             })
           }
         }
@@ -451,6 +459,7 @@ export function BackofficeDataProvider({ children }: { children: ReactNode }) {
             subtotalUsd: tx.subtotalUsd,
             ivaUsd: tx.ivaUsd,
             totalUsd: tx.totalUsd,
+            cachedBcvRate: tx.cachedBcvRate ?? bcvRate.rate,
             queuedAt: new Date().toISOString(),
           },
         ])
@@ -469,7 +478,7 @@ export function BackofficeDataProvider({ children }: { children: ReactNode }) {
         `${tx.customerName} · Total: ${tx.totalUsd} USD`,
       )
     },
-    [applyPosTransactionOnline, appendAuditLog],
+    [applyPosTransactionOnline, appendAuditLog, bcvRate.rate],
   )
 
   const toggleOrderItemPicked = useCallback((orderId: string, sku: string) => {
@@ -1505,28 +1514,74 @@ export function BackofficeDataProvider({ children }: { children: ReactNode }) {
     if (!targetSku) {
       return
     }
+    const targetProduct = products.find((p) => p.sku === targetSku)
+    const requestedQty = offlinePosQueue[0]?.items[0]?.quantity ?? 1
+
     setStockRows((prev) =>
       prev.map((row) =>
         row.sku === targetSku
           ? {
               ...row,
-              reserved: Math.max(row.reserved, row.physicalTotal - row.damaged - row.custody),
+              reserved: Math.max(
+                row.reserved,
+                row.physicalTotal - row.damaged - row.custody,
+              ),
             }
           : row,
       ),
     )
-    setLastSyncNotice(
-      `Simulación activa: reserva web concurrente agotó temporalmente el stock vendible de ${targetSku}. Restaura la conexión para revisar el conflicto.`,
-    )
-  }, [offlinePosQueue, stockRows])
 
-  const simulateOfflineRateChange = useCallback(() => {
-    const nextRate = (Number(bcvRate.rate) + 1.25).toFixed(4)
-    updateManualBcvRate(nextRate)
+    setOrders((prev) => {
+      const concurrentOrder: WebOrder = {
+        id: '01950000-0002-7000-8000-000000000252',
+        orderNumber: 'PED-2026-0152',
+        customerName: 'Carlos Mendoza (Tienda Web)',
+        channel: 'Web B2C',
+        status: 'LISTO_PICKING',
+        paymentStatus: 'VERIFIED',
+        totalUsd: targetProduct?.priceUsd ?? '38.48',
+        reservationMinutesLeft: 180,
+        items: [
+          {
+            sku: targetSku,
+            name: targetProduct?.name ?? targetSku,
+            quantity: requestedQty,
+            location:
+              targetProduct?.warehouseLocation ??
+              'Almacén A · Pasillo 01 · Estante A · Nivel 1',
+            picked: false,
+          },
+        ],
+      }
+      const exists = prev.some((o) => o.orderNumber === 'PED-2026-0152')
+      return exists
+        ? prev.map((o) =>
+            o.orderNumber === 'PED-2026-0152' ? concurrentOrder : o,
+          )
+        : [concurrentOrder, ...prev]
+    })
+
     setLastSyncNotice(
-      `Simulación activa: tasa BCV en servidor varió a Bs. ${nextRate} / USD. Restaura la conexión para revisar la diferencia de tasa.`,
+      `Simulación activa: Pedido Web PED-2026-0152 reservó las unidades disponibles de ${targetSku}. Restaura la conexión para revisar el conflicto.`,
     )
-  }, [bcvRate.rate, updateManualBcvRate])
+  }, [offlinePosQueue, stockRows, products])
+
+  const simulateOfflineRateChange = useCallback(
+    (newRate?: number) => {
+      const current = Number(bcvRate.rate)
+      const computedNext =
+        typeof newRate === 'number' && Number.isFinite(newRate) && newRate > 0
+          ? newRate.toFixed(4)
+          : current < 68.2
+            ? '68.2000'
+            : (current + 1.25).toFixed(4)
+      updateManualBcvRate(computedNext)
+      setLastSyncNotice(
+        `Simulación activa: tasa BCV en servidor varió a Bs. ${computedNext} / USD. Restaura la conexión para revisar la diferencia de tasa.`,
+      )
+    },
+    [bcvRate.rate, updateManualBcvRate],
+  )
 
   const resolveConflictReleaseWebReservation = useCallback(
     (conflictId: string) => {
@@ -1546,6 +1601,26 @@ export function BackofficeDataProvider({ children }: { children: ReactNode }) {
           }
         }),
       )
+
+      if (target.type === 'BOTH') {
+        setOfflineConflicts((prev) =>
+          prev.map((c) =>
+            c.id === conflictId
+              ? { ...c, type: 'RATE', stockIssues: [] }
+              : c,
+          ),
+        )
+        appendAuditLog(
+          'Liberación de Reserva Web',
+          'Punto de Venta',
+          `Liberada reserva web para ${conflictId.slice(0, 8)}; pendiente aprobación de tasa BCV`,
+        )
+        setLastSyncNotice(
+          `Reserva web liberada para ${conflictId.slice(0, 8)}. Envía la operación a Finanzas para aprobar la diferencia de tasa BCV.`,
+        )
+        return
+      }
+
       applyPosTransactionOnline(target.transaction)
       setOfflineConflicts((prev) => prev.filter((c) => c.id !== conflictId))
       appendAuditLog(
@@ -1567,29 +1642,68 @@ export function BackofficeDataProvider({ children }: { children: ReactNode }) {
       if (!target || !replacement) {
         return
       }
+      const updatedItems = target.transaction.items.map((item) =>
+        item.sku === originalSku
+          ? {
+              ...item,
+              sku: replacement.sku,
+              name: replacement.name,
+              unitPriceUsd: replacement.priceUsd,
+              warehouseLocation: replacement.warehouseLocation,
+            }
+          : item,
+      )
+      const recalculatedSubtotal = updatedItems.reduce((acc, item) => {
+        const discounted =
+          Number(item.unitPriceUsd) * (1 - item.discountPercent / 100)
+        return acc + discounted * item.quantity
+      }, 0)
+      const recalculatedIva = Math.round(recalculatedSubtotal * 0.16 * 100) / 100
+      const recalculatedTotal = (
+        Math.round((recalculatedSubtotal + recalculatedIva) * 100) / 100
+      ).toFixed(2)
+
       const updatedTx: OfflinePosTransaction = {
         ...target.transaction,
-        items: target.transaction.items.map((item) =>
-          item.sku === originalSku
-            ? {
-                ...item,
-                sku: replacement.sku,
-                name: replacement.name,
-                unitPriceUsd: replacement.priceUsd,
-                warehouseLocation: replacement.warehouseLocation,
-              }
-            : item,
-        ),
+        items: updatedItems,
+        subtotalUsd: recalculatedSubtotal.toFixed(2),
+        ivaUsd: recalculatedIva.toFixed(2),
+        totalUsd: recalculatedTotal,
       }
+
+      if (target.type === 'BOTH') {
+        setOfflineConflicts((prev) =>
+          prev.map((c) =>
+            c.id === conflictId
+              ? {
+                  ...c,
+                  transaction: updatedTx,
+                  type: 'RATE',
+                  stockIssues: [],
+                }
+              : c,
+          ),
+        )
+        appendAuditLog(
+          'Sustitución por Equivalente',
+          'Punto de Venta',
+          `${originalSku} -> ${replacementSku} (${recalculatedTotal} USD); pendiente tasa BCV`,
+        )
+        setLastSyncNotice(
+          `Se sustituyó ${originalSku} por ${replacementSku} (Nuevo total: $${recalculatedTotal} USD). Envía a Finanzas para aprobar la tasa BCV.`,
+        )
+        return
+      }
+
       applyPosTransactionOnline(updatedTx)
       setOfflineConflicts((prev) => prev.filter((c) => c.id !== conflictId))
       appendAuditLog(
         'Sustitución por Equivalente',
         'Punto de Venta',
-        `${originalSku} -> ${replacementSku} en operación ${conflictId.slice(0, 8)}`,
+        `${originalSku} -> ${replacementSku} (${recalculatedTotal} USD) en operación ${conflictId.slice(0, 8)}`,
       )
       setLastSyncNotice(
-        `Conflicto resuelto: se sustituyó ${originalSku} por ${replacementSku} y se confirmó la venta.`,
+        `Conflicto resuelto: se sustituyó ${originalSku} por ${replacementSku} y se confirmó la venta por $${recalculatedTotal} USD.`,
       )
     },
     [offlineConflicts, products, applyPosTransactionOnline, appendAuditLog],
@@ -1612,6 +1726,208 @@ export function BackofficeDataProvider({ children }: { children: ReactNode }) {
       )
     },
     [offlineConflicts, appendAuditLog],
+  )
+
+  const resolveConflictConsolidatePhysicalSale = useCallback(
+    (conflictId: string) => {
+      const target = offlineConflicts.find((c) => c.id === conflictId)
+      if (!target) {
+        return
+      }
+      const orderNum = target.conflictingOrderNumber ?? 'PED-2026-0152'
+      const affectedSku = target.stockIssues[0]?.sku
+      applyPosTransactionOnline(target.transaction)
+      setOrders((prev) =>
+        prev.map((order) =>
+          order.orderNumber === orderNum
+            ? {
+                ...order,
+                status: 'INCIDENCIA_STOCK',
+                incidentSku: affectedSku ?? order.items[0]?.sku,
+                incidentNote:
+                  'Unidad entregada en mostrador durante corte de red — Gestionar reposición, equivalente o nota de crédito al cliente web',
+              }
+            : order,
+        ),
+      )
+      setOfflineConflicts((prev) => prev.filter((c) => c.id !== conflictId))
+      appendAuditLog(
+        'Consolidación Venta Presencial',
+        'Punto de Venta / Despacho',
+        `Consolidada entrega física (${conflictId.slice(0, 8)}); ${orderNum} marcado con Incidencia de Stock`,
+      )
+      setLastSyncNotice(
+        `Venta presencial consolidada y enviada a facturación. El pedido web ${orderNum} fue marcado como "Incidencia de Stock" en Despacho.`,
+      )
+    },
+    [offlineConflicts, applyPosTransactionOnline, appendAuditLog],
+  )
+
+  const resolveOrderIncidentWithEquivalent = useCallback(
+    (orderId: string, originalSku: string, replacementSku: string) => {
+      const targetOrder = orders.find((o) => o.id === orderId)
+      const replacement = products.find((p) => p.sku === replacementSku)
+      if (!targetOrder || !replacement) {
+        return
+      }
+      const affectedItem = targetOrder.items.find(
+        (item) => item.sku === originalSku,
+      )
+      const qty = affectedItem?.quantity ?? 1
+
+      setStockRows((prev) =>
+        prev.map((row) =>
+          row.sku === replacementSku
+            ? {
+                ...row,
+                reserved: Math.min(
+                  Math.max(0, row.physicalTotal - row.damaged - row.custody),
+                  row.reserved + qty,
+                ),
+              }
+            : row,
+        ),
+      )
+
+      setProducts((prev) =>
+        prev.map((p) =>
+          p.sku === replacementSku
+            ? {
+                ...p,
+                stockAvailable: Math.max(0, p.stockAvailable - qty),
+              }
+            : p,
+        ),
+      )
+
+      setOrders((prev) =>
+        prev.map((order) => {
+          if (order.id !== orderId) {
+            return order
+          }
+          return {
+            ...order,
+            status: 'LISTO_PICKING',
+            incidentSku: undefined,
+            incidentNote: undefined,
+            items: order.items.map((item) =>
+              item.sku === originalSku
+                ? {
+                    sku: replacement.sku,
+                    name: replacement.name,
+                    quantity: item.quantity,
+                    location: replacement.warehouseLocation,
+                    picked: false,
+                  }
+                : item,
+            ),
+          }
+        }),
+      )
+
+      appendAuditLog(
+        'Resolución de Incidencia en Pedido Web',
+        targetOrder.orderNumber,
+        `Reemplazado ${originalSku} por equivalente ${replacement.sku} (${qty} uds); pedido pasado a Listo para Preparación`,
+      )
+      setLastSyncNotice(
+        `Incidencia resuelta en ${targetOrder.orderNumber}: se asignó el equivalente ${replacement.sku} y el pedido pasó a Listo para Preparación.`,
+      )
+    },
+    [orders, products, appendAuditLog],
+  )
+
+  const resolveOrderIncidentWithTransfer = useCallback(
+    (orderId: string) => {
+      const targetOrder = orders.find((o) => o.id === orderId)
+      if (!targetOrder) {
+        return
+      }
+      setOrders((prev) =>
+        prev.map((order) =>
+          order.id === orderId
+            ? {
+                ...order,
+                status: 'EN_PREPARACION',
+                incidentSku: undefined,
+                incidentNote: 'Reposición solicitada a Almacén B',
+              }
+            : order,
+        ),
+      )
+      appendAuditLog(
+        'Traslado Interno por Incidencia',
+        targetOrder.orderNumber,
+        `Reposición solicitada a Almacén B para ${targetOrder.orderNumber}`,
+      )
+      setLastSyncNotice(
+        `Traslado registrado: ${targetOrder.orderNumber} pasó a En Preparación ("Reposición solicitada a Almacén B").`,
+      )
+    },
+    [orders, appendAuditLog],
+  )
+
+  const resolveConflictBcvRate = useCallback(
+    (
+      conflictId: string,
+      mode: 'keep_original_rate' | 'apply_current_rate',
+    ) => {
+      const target = offlineConflicts.find((c) => c.id === conflictId)
+      if (!target) {
+        return
+      }
+      const appliedRate =
+        mode === 'keep_original_rate'
+          ? target.cachedBcvRate
+          : target.currentBcvRate
+      const modeLabel =
+        mode === 'keep_original_rate'
+          ? 'Tasa de contingencia mantenida'
+          : 'Actualizada a tasa BCV vigente'
+
+      if (target.type === 'BOTH') {
+        setOfflineConflicts((prev) =>
+          prev.map((c) =>
+            c.id === conflictId
+              ? {
+                  ...c,
+                  type: 'STOCK',
+                  cachedBcvRate: appliedRate,
+                  currentBcvRate: appliedRate,
+                  transaction: {
+                    ...c.transaction,
+                    cachedBcvRate: appliedRate,
+                  },
+                }
+              : c,
+          ),
+        )
+        appendAuditLog(
+          'Resolución Diferencial Tasa BCV',
+          'Punto de Venta',
+          `${modeLabel} (Bs. ${appliedRate}/USD) en ${conflictId.slice(0, 8)}; pendiente resolver stock`,
+        )
+        setLastSyncNotice(
+          `${modeLabel} (Bs. ${appliedRate} / USD). Resuelve el conflicto de existencias pendiente para consolidar la venta.`,
+        )
+        return
+      }
+
+      applyPosTransactionOnline({
+        ...target.transaction,
+        cachedBcvRate: appliedRate,
+      })
+      setOfflineConflicts((prev) => prev.filter((c) => c.id !== conflictId))
+      appendAuditLog(
+        'Resolución Diferencial Tasa BCV',
+        'Punto de Venta',
+        `${modeLabel} (Bs. ${appliedRate}/USD) y consolidada operación ${conflictId.slice(0, 8)}`,
+      )
+      setLastSyncNotice(
+        `${modeLabel} (Bs. ${appliedRate} / USD). Operación ${conflictId.slice(0, 8)} consolidada y enviada a facturación.`,
+      )
+    },
+    [offlineConflicts, applyPosTransactionOnline, appendAuditLog],
   )
 
   const sendConflictToFinanceApproval = useCallback(
@@ -1693,6 +2009,10 @@ export function BackofficeDataProvider({ children }: { children: ReactNode }) {
       resolveConflictReleaseWebReservation,
       resolveConflictSubstituteEquivalent,
       resolveConflictRequestWarehouseTransfer,
+      resolveConflictConsolidatePhysicalSale,
+      resolveConflictBcvRate,
+      resolveOrderIncidentWithEquivalent,
+      resolveOrderIncidentWithTransfer,
       sendConflictToFinanceApproval,
       approveFinanceRateConflict,
       upsertProduct,
@@ -1761,6 +2081,10 @@ export function BackofficeDataProvider({ children }: { children: ReactNode }) {
       resolveConflictReleaseWebReservation,
       resolveConflictSubstituteEquivalent,
       resolveConflictRequestWarehouseTransfer,
+      resolveConflictConsolidatePhysicalSale,
+      resolveConflictBcvRate,
+      resolveOrderIncidentWithEquivalent,
+      resolveOrderIncidentWithTransfer,
       sendConflictToFinanceApproval,
       approveFinanceRateConflict,
       upsertProduct,

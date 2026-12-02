@@ -44,7 +44,7 @@ export function HomologatedErrorAlert({
   className = '',
 }: HomologatedErrorAlertProps) {
   const severity: ErrorSeverity = error.severity ?? 'error'
-  const { container, badge, Icon } = SEVERITY_STYLES[severity]
+  const { container, Icon } = SEVERITY_STYLES[severity]
 
   return (
     <div
@@ -54,24 +54,8 @@ export function HomologatedErrorAlert({
       <div className="flex items-start gap-3">
         <Icon className="mt-0.5 h-5 w-5 shrink-0 text-current" />
         <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span
-              className={`rounded px-1.5 py-0.5 font-mono text-xs font-bold tracking-wide ${badge}`}
-            >
-              {error.code}
-            </span>
-            {error.title && (
-              <span className="font-semibold">{error.title}</span>
-            )}
-          </div>
-
+          {error.title && <p className="font-semibold">{error.title}</p>}
           <p className="leading-snug">{error.message}</p>
-
-          {error.traceId && (
-            <p className="font-mono text-[11px] text-brand-silver">
-              Referencia de seguimiento: {error.traceId}
-            </p>
-          )}
         </div>
       </div>
 

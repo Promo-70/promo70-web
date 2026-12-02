@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   ArrowLeftRight,
   BookOpen,
   Boxes,
@@ -23,7 +24,7 @@ import {
   X,
 } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { OperationalTopBar } from '../../common/components/operational-top-bar'
 import {
   ALL_INTERNAL_ROLES,
@@ -83,6 +84,7 @@ export function BackofficeLayout() {
     aiDrawerOpen,
     setAiDrawerOpen,
     offlinePosQueue,
+    offlineConflicts,
     simulateOfflineStockClash,
     simulateOfflineRateChange,
   } = useBackofficeData()
@@ -275,6 +277,21 @@ export function BackofficeLayout() {
           }
           rightSlot={
             <div className="flex items-center gap-2">
+              {offlineConflicts.length > 0 && (
+                <Link
+                  to={
+                    offlineConflicts.some((c) => c.status === 'PENDING_REVIEW')
+                      ? '/admin/ventas/pos'
+                      : '/admin/finanzas/caja'
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100"
+                >
+                  <AlertTriangle className="h-3.5 w-3.5 text-[#7A1622]" />
+                  <span>
+                    {offlineConflicts.length} conflicto(s) por revisar
+                  </span>
+                </Link>
+              )}
               <button
                 type="button"
                 onClick={() => setAiDrawerOpen(true)}
@@ -385,10 +402,10 @@ export function BackofficeLayout() {
                 </button>
                 <button
                   type="button"
-                  onClick={simulateOfflineRateChange}
+                  onClick={() => simulateOfflineRateChange()}
                   className="w-full rounded-lg border border-[#0D9488]/30 bg-[#0D9488]/10 px-2.5 py-1.5 text-left text-[11px] font-semibold text-[#0D9488] hover:bg-[#0D9488]/20"
                 >
-                  Simular variación de tasa BCV
+                  Simular cambio de tasa BCV
                 </button>
               </div>
             )}

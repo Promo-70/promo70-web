@@ -3,6 +3,7 @@ import type { PaymentVerificationStatus } from '../../common/types/operational'
 export interface ReportedPayment {
   id: string
   orderNumber: string
+  invoiceNumber?: string
   customerName: string
   method: 'Pago Móvil' | 'Transferencia Bs.' | 'Zelle' | 'Efectivo USD'
   bank: string

@@ -26,11 +26,19 @@ import {
   ProductCombobox,
   type ProductComboboxOption,
 } from '../components/product-combobox'
+import { SearchableFilterCombobox } from '../components/searchable-filter-combobox'
 import type {
   PurchaseOrder,
   PurchaseOrderItem,
   PurchaseSuggestion,
 } from '../types/inventory-system'
+import {
+  extractCategoryOptions,
+  extractEngineOptionsForVehicle,
+  extractVehicleOptions,
+  matchesCategoryFilter,
+  matchesVehicleAndEngine,
+} from '../utils/vehicle-filters'
 
 type PurchasesTab = 'NUEVA_ORDEN' | 'REPOSICION_IA' | 'ORDENES' | 'PROVEEDORES'
 type PoStatusFilter =
@@ -162,6 +170,32 @@ export function PurchasesPage() {
   const [activeTab, setActiveTab] = useState<PurchasesTab>('NUEVA_ORDEN')
   const [notice, setNotice] = useState<string | null>(null)
   const [formError, setFormError] = useState<string | null>(null)
+  const [categoryFilter, setCategoryFilter] = useState('ALL')
+  const [vehicleFilter, setVehicleFilter] = useState('ALL')
+  const [engineFilter, setEngineFilter] = useState('ALL')
+
+  const vehicleOptions = useMemo(
+    () => extractVehicleOptions(products),
+    [products],
+  )
+  const engineOptions = useMemo(
+    () => extractEngineOptionsForVehicle(products, vehicleFilter),
+    [products, vehicleFilter],
+  )
+  const categoryOptions = useMemo(
+    () => extractCategoryOptions(products),
+    [products],
+  )
+
+  const handleVehicleChange = (nextVehicle: string) => {
+    setVehicleFilter(nextVehicle)
+    if (nextVehicle !== 'ALL' && engineFilter !== 'ALL') {
+      const validEngines = extractEngineOptionsForVehicle(products, nextVehicle)
+      if (!validEngines.includes(engineFilter)) {
+        setEngineFilter('ALL')
+      }
+    }
+  }
 
   const productOptions = useMemo<ProductComboboxOption[]>(() => {
     const stockByCode = new Map<string, number>()
@@ -179,6 +213,29 @@ export function PurchasesPage() {
       unitCostUsd: product.costUsd,
     }))
   }, [products, stockRows])
+
+  const filteredProductOptions = useMemo<ProductComboboxOption[]>(() => {
+    const stockByCode = new Map<string, number>()
+    for (const row of stockRows) {
+      stockByCode.set(row.sku, row.physicalTotal)
+    }
+    return products
+      .filter(
+        (product) =>
+          matchesCategoryFilter(product, categoryFilter) &&
+          matchesVehicleAndEngine(product, vehicleFilter, engineFilter),
+      )
+      .map((product) => ({
+        code: product.sku,
+        oemCode: product.oemCode,
+        name: product.name,
+        brand: product.brand,
+        compatibleVehicles: product.compatibleVehicles,
+        physicalStock: stockByCode.get(product.sku) ?? product.stockAvailable,
+        location: product.warehouseLocation,
+        unitCostUsd: product.costUsd,
+      }))
+  }, [products, stockRows, categoryFilter, vehicleFilter, engineFilter])
 
   const optionByCode = useMemo(() => {
     const map = new Map<string, ProductComboboxOption>()
@@ -668,6 +725,41 @@ export function PurchasesPage() {
             </button>
           </div>
 
+          <div className="space-y-2 rounded-xl border border-slate-200 bg-[#F8F9FA] p-3">
+            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
+              <SearchableFilterCombobox
+                options={vehicleOptions}
+                value={vehicleFilter}
+                allLabel="Todos los vehículos"
+                placeholder="Buscar vehículo..."
+                ariaLabel="Filtrar por vehículo"
+                onChange={handleVehicleChange}
+              />
+              <SearchableFilterCombobox
+                options={engineOptions}
+                value={engineFilter}
+                allLabel="Todas las motorizaciones"
+                placeholder="Buscar motor..."
+                ariaLabel="Filtrar por motorización"
+                onChange={setEngineFilter}
+              />
+              <SearchableFilterCombobox
+                options={categoryOptions}
+                value={categoryFilter}
+                allLabel="Todas las categorías"
+                placeholder="Buscar categoría..."
+                ariaLabel="Filtrar por categoría"
+                onChange={setCategoryFilter}
+              />
+            </div>
+
+            <div className="flex justify-end">
+              <span className="text-[11px] font-semibold text-slate-500">
+                {filteredProductOptions.length} repuesto(s) disponibles en filtro
+              </span>
+            </div>
+          </div>
+
           <div className="max-h-[460px] overflow-x-auto overflow-y-auto rounded-xl border border-slate-100">
             <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
               <thead className="sticky top-0 z-10 bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-500">
@@ -714,7 +806,7 @@ export function PurchasesPage() {
                         <td className="px-3.5 py-2.5">
                           <ProductCombobox
                             compact
-                            options={productOptions}
+                            options={filteredProductOptions}
                             value={line.code}
                             onChange={(code) =>
                               handleSelectDraftProduct(line.id, code)

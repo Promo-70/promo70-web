@@ -1,6 +1,7 @@
 import {
   GitCompare,
   Layers,
+  Minus,
   Pencil,
   Plus,
   Search,
@@ -16,12 +17,20 @@ import {
 import { generateUuidV7 } from '../../common/utils/uuid'
 import { useBackofficeAuth } from '../components/backoffice-auth-store'
 import { useBackofficeData } from '../components/backoffice-data-store'
+import { SearchableFilterCombobox } from '../components/searchable-filter-combobox'
 import type {
   CatalogProduct,
   EquivalenceType,
   ProductEquivalence,
   ProductGama,
 } from '../types/operations'
+import {
+  extractCategoryOptions,
+  extractEngineOptionsForVehicle,
+  extractVehicleOptions,
+  matchesCategoryFilter,
+  matchesVehicleAndEngine,
+} from '../utils/vehicle-filters'
 
 interface ProductFormState {
   sku: string
@@ -33,8 +42,6 @@ interface ProductFormState {
   marginPercent: number
   priceUsd: string
   isActive: boolean
-  isKit: boolean
-  kitComponentsText: string
   hasDeterminantVariable: boolean
   determinantVariableName: string
   determinantVariableValue: string
@@ -42,6 +49,24 @@ interface ProductFormState {
   warehouseLocation: string
   stockAvailable: number
   compatibleVehicles: string
+}
+
+interface KitComponentDraft {
+  sku: string
+  name: string
+  unitCostUsd: string
+  qty: number
+}
+
+interface KitFormState {
+  sku: string
+  name: string
+  brand: string
+  gama: ProductGama
+  compatibleVehicles: string
+  marginPercent: number
+  priceUsd: string
+  isActive: boolean
 }
 
 function createEmptyFormState(): ProductFormState {
@@ -55,8 +80,6 @@ function createEmptyFormState(): ProductFormState {
     marginPercent: 30,
     priceUsd: '0.00',
     isActive: true,
-    isKit: false,
-    kitComponentsText: '',
     hasDeterminantVariable: false,
     determinantVariableName: '',
     determinantVariableValue: '',
@@ -64,6 +87,19 @@ function createEmptyFormState(): ProductFormState {
     warehouseLocation: 'Almacén A · Pasillo 01 · Estante A · Nivel 1',
     stockAvailable: 0,
     compatibleVehicles: '',
+  }
+}
+
+function createEmptyKitFormState(): KitFormState {
+  return {
+    sku: '',
+    name: '',
+    brand: '',
+    gama: 'OEM',
+    compatibleVehicles: '',
+    marginPercent: 30,
+    priceUsd: '0.00',
+    isActive: true,
   }
 }
 
@@ -78,8 +114,6 @@ function productToFormState(product: CatalogProduct): ProductFormState {
     marginPercent: product.marginPercent,
     priceUsd: product.priceUsd,
     isActive: product.isActive,
-    isKit: product.isKit,
-    kitComponentsText: product.kitComponents.join(', '),
     hasDeterminantVariable: product.hasDeterminantVariable,
     determinantVariableName: product.determinantVariableName ?? '',
     determinantVariableValue: product.determinantVariableValue ?? '',
@@ -98,6 +132,15 @@ function computePriceFromMargin(costUsd: string, marginPercent: number): string 
   return (Math.round(cost * (1 + marginPercent / 100) * 100) / 100).toFixed(2)
 }
 
+function computeMarginFromPrice(costUsd: string, priceUsd: string): number {
+  const cost = Number(costUsd)
+  const price = Number(priceUsd)
+  if (!Number.isFinite(cost) || cost <= 0 || !Number.isFinite(price)) {
+    return 0
+  }
+  return Number((((price - cost) / cost) * 100).toFixed(2))
+}
+
 const PAGE_SIZE_OPTIONS = [10, 20, 50] as const
 type CatalogPageSize = (typeof PAGE_SIZE_OPTIONS)[number]
 
@@ -112,25 +155,83 @@ export function CatalogPage() {
 
   const [searchTerm, setSearchTerm] = useState('')
   const [gamaFilter, setGamaFilter] = useState<'ALL' | ProductGama>('ALL')
+  const [vehicleFilter, setVehicleFilter] = useState('ALL')
+  const [engineFilter, setEngineFilter] = useState('ALL')
+  const [categoryFilter, setCategoryFilter] = useState('ALL')
   const [onlyDeterminant, setOnlyDeterminant] = useState(false)
   const [onlyKits, setOnlyKits] = useState(false)
   const [pageSize, setPageSize] = useState<CatalogPageSize>(50)
   const [currentPage, setCurrentPage] = useState(1)
+
+  const vehicleOptions = useMemo(
+    () => extractVehicleOptions(products),
+    [products],
+  )
+  const engineOptions = useMemo(
+    () => extractEngineOptionsForVehicle(products, vehicleFilter),
+    [products, vehicleFilter],
+  )
+  const categoryOptions = useMemo(
+    () => extractCategoryOptions(products),
+    [products],
+  )
+
+  const handleVehicleChange = (nextVehicle: string) => {
+    setVehicleFilter(nextVehicle)
+    if (nextVehicle !== 'ALL' && engineFilter !== 'ALL') {
+      const validEngines = extractEngineOptionsForVehicle(products, nextVehicle)
+      if (!validEngines.includes(engineFilter)) {
+        setEngineFilter('ALL')
+      }
+    }
+    setCurrentPage(1)
+  }
 
   const [modalOpen, setModalOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [form, setForm] = useState<ProductFormState>(() =>
     createEmptyFormState(),
   )
+  const [kitModalOpen, setKitModalOpen] = useState(false)
+  const [kitForm, setKitForm] = useState<KitFormState>(() =>
+    createEmptyKitFormState(),
+  )
+  const [kitItems, setKitItems] = useState<KitComponentDraft[]>([])
+  const [kitError, setKitError] = useState<string | null>(null)
   const [newEqSku, setNewEqSku] = useState('')
   const [newEqBrand, setNewEqBrand] = useState('')
   const [newEqType, setNewEqType] = useState<EquivalenceType>('Directo')
   const [auditNotice, setAuditNotice] = useState<string | null>(null)
 
+  const individualPartOptions = useMemo(
+    () =>
+      products
+        .filter((p) => p.isActive && !p.isKit)
+        .map((p) => `${p.sku} — ${p.name} ($${p.costUsd})`),
+    [products],
+  )
+
+  const accumulatedKitCostUsd = useMemo(
+    () =>
+      kitItems
+        .reduce(
+          (sum, item) => sum + (Number(item.unitCostUsd) || 0) * item.qty,
+          0,
+        )
+        .toFixed(2),
+    [kitItems],
+  )
+
   const filteredProducts = useMemo(() => {
     const query = searchTerm.trim().toLowerCase()
     return products.filter((product) => {
       if (gamaFilter !== 'ALL' && product.gama !== gamaFilter) {
+        return false
+      }
+      if (!matchesCategoryFilter(product, categoryFilter)) {
+        return false
+      }
+      if (!matchesVehicleAndEngine(product, vehicleFilter, engineFilter)) {
         return false
       }
       if (onlyDeterminant && !product.hasDeterminantVariable) {
@@ -150,7 +251,16 @@ export function CatalogPage() {
         product.compatibleVehicles.toLowerCase().includes(query)
       )
     })
-  }, [products, searchTerm, gamaFilter, onlyDeterminant, onlyKits])
+  }, [
+    products,
+    searchTerm,
+    gamaFilter,
+    categoryFilter,
+    vehicleFilter,
+    engineFilter,
+    onlyDeterminant,
+    onlyKits,
+  ])
 
   const totalCatalogCount = filteredProducts.length
   const totalPages = Math.max(1, Math.ceil(totalCatalogCount / pageSize))
@@ -177,6 +287,150 @@ export function CatalogPage() {
     setNewEqSku('')
     setNewEqBrand('')
     setModalOpen(true)
+  }
+
+  const openCreateKitModal = () => {
+    setEditingId(null)
+    setKitForm(createEmptyKitFormState())
+    setKitItems([])
+    setKitError(null)
+    setKitModalOpen(true)
+  }
+
+  const openEditKitModal = (product: CatalogProduct) => {
+    setEditingId(product.id)
+    setKitForm({
+      sku: product.sku,
+      name: product.name,
+      brand: product.brand,
+      gama: product.gama,
+      compatibleVehicles: product.compatibleVehicles,
+      marginPercent: product.marginPercent,
+      priceUsd: product.priceUsd,
+      isActive: product.isActive,
+    })
+    const parsedItems: KitComponentDraft[] = product.kitComponents.map(
+      (entry) => {
+        const match = /^(.+?)\s+x(\d+)$/i.exec(entry.trim())
+        const sku = (match ? match[1] : entry).trim().toUpperCase()
+        const qty = match ? Math.max(1, Number(match[2]) || 1) : 1
+        const found = products.find((p) => p.sku.toUpperCase() === sku)
+        return {
+          sku,
+          name: found?.name ?? 'Componente de catálogo',
+          unitCostUsd: found?.costUsd ?? '0.00',
+          qty,
+        }
+      },
+    )
+    setKitItems(parsedItems)
+    setKitError(null)
+    setKitModalOpen(true)
+  }
+
+  const syncKitPriceWithItems = (
+    nextItems: KitComponentDraft[],
+    marginPercent: number,
+  ) => {
+    const nextCost = nextItems
+      .reduce(
+        (sum, item) => sum + (Number(item.unitCostUsd) || 0) * item.qty,
+        0,
+      )
+      .toFixed(2)
+    setKitForm((prev) => ({
+      ...prev,
+      priceUsd: computePriceFromMargin(nextCost, marginPercent),
+    }))
+  }
+
+  const handleAddKitComponent = (selectedOption: string) => {
+    if (selectedOption === 'ALL') {
+      return
+    }
+    const sku = selectedOption.split('—')[0]?.trim().toUpperCase()
+    const found = products.find((p) => p.sku.toUpperCase() === sku)
+    if (!found) {
+      return
+    }
+    setKitError(null)
+    const nextItems = kitItems.some((item) => item.sku === found.sku)
+      ? kitItems.map((item) =>
+          item.sku === found.sku ? { ...item, qty: item.qty + 1 } : item,
+        )
+      : [
+          ...kitItems,
+          {
+            sku: found.sku,
+            name: found.name,
+            unitCostUsd: found.costUsd,
+            qty: 1,
+          },
+        ]
+    setKitItems(nextItems)
+    syncKitPriceWithItems(nextItems, kitForm.marginPercent)
+  }
+
+  const handleUpdateKitComponentQty = (sku: string, delta: number) => {
+    const nextItems = kitItems
+      .map((item) =>
+        item.sku === sku ? { ...item, qty: item.qty + delta } : item,
+      )
+      .filter((item) => item.qty > 0)
+    setKitItems(nextItems)
+    syncKitPriceWithItems(nextItems, kitForm.marginPercent)
+  }
+
+  const handleRemoveKitComponent = (sku: string) => {
+    const nextItems = kitItems.filter((item) => item.sku !== sku)
+    setKitItems(nextItems)
+    syncKitPriceWithItems(nextItems, kitForm.marginPercent)
+  }
+
+  const handleSaveKit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!canEdit || !kitForm.sku.trim() || !kitForm.name.trim()) {
+      setKitError('Completa el código SKU y el nombre del kit.')
+      return
+    }
+    if (kitItems.length === 0) {
+      setKitError(
+        'Agrega al menos un repuesto componente para conformar el kit.',
+      )
+      return
+    }
+
+    const serializedComponents = kitItems.map((item) =>
+      item.qty > 1 ? `${item.sku} x${item.qty}` : item.sku,
+    )
+    const nextKit: CatalogProduct = {
+      id: editingId ?? generateUuidV7(),
+      sku: kitForm.sku.trim().toUpperCase(),
+      name: kitForm.name.trim(),
+      brand: kitForm.brand.trim() || 'Multimarca',
+      gama: kitForm.gama,
+      oemCode: 'KIT',
+      costUsd: accumulatedKitCostUsd,
+      marginPercent: kitForm.marginPercent,
+      priceUsd: Number(kitForm.priceUsd || 0).toFixed(2),
+      isActive: kitForm.isActive,
+      isKit: true,
+      kitComponents: serializedComponents,
+      hasDeterminantVariable: false,
+      equivalences: [],
+      warehouseLocation: 'Almacén A · Pasillo 01 · Estante A · Nivel 1',
+      stockAvailable: 5,
+      compatibleVehicles:
+        kitForm.compatibleVehicles.trim() || 'Por asignar en catálogo',
+    }
+
+    upsertProduct(nextKit, Boolean(editingId))
+    setAuditNotice(
+      editingId
+        ? `Kit ${nextKit.sku} actualizado correctamente (${kitItems.length} componentes).`
+        : `Nuevo Kit ${nextKit.sku} creado con ${kitItems.length} componentes.`,
+    )
+    setKitModalOpen(false)
   }
 
   const handleAddEquivalence = () => {
@@ -211,13 +465,6 @@ export function CatalogPage() {
       return
     }
 
-    const kitComponents = form.isKit
-      ? form.kitComponentsText
-          .split(',')
-          .map((s) => s.trim().toUpperCase())
-          .filter(Boolean)
-      : []
-
     const nextProduct: CatalogProduct = {
       id: editingId ?? generateUuidV7(),
       sku: form.sku.trim().toUpperCase(),
@@ -229,8 +476,8 @@ export function CatalogPage() {
       marginPercent: form.marginPercent,
       priceUsd: Number(form.priceUsd || 0).toFixed(2),
       isActive: form.isActive,
-      isKit: form.isKit,
-      kitComponents,
+      isKit: false,
+      kitComponents: [],
       hasDeterminantVariable: form.hasDeterminantVariable,
       determinantVariableName: form.hasDeterminantVariable
         ? form.determinantVariableName.trim()
@@ -247,8 +494,8 @@ export function CatalogPage() {
     upsertProduct(nextProduct, Boolean(editingId))
     setAuditNotice(
       editingId
-        ? `Cambio registrado en AuditLog para SKU ${nextProduct.sku} (${user?.email ?? 'sistema'}).`
-        : `Nuevo SKU ${nextProduct.sku} creado y registrado en AuditLog.`,
+        ? `Cambios guardados correctamente para el repuesto ${nextProduct.sku} (${user?.email ?? 'sistema'}).`
+        : `Nuevo repuesto ${nextProduct.sku} creado y guardado correctamente.`,
     )
 
     setModalOpen(false)
@@ -268,14 +515,24 @@ export function CatalogPage() {
         </div>
 
         {canEdit ? (
-          <button
-            type="button"
-            onClick={openCreateModal}
-            className="inline-flex items-center gap-2 rounded-lg bg-[#7A1622] px-4 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-[#61111B]"
-          >
-            <Plus className="h-4 w-4" />
-            <span>Nuevo Producto / Kit</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={openCreateKitModal}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#7A1622] bg-white px-3.5 py-2 text-xs font-semibold text-[#7A1622] shadow-xs transition-colors hover:bg-[#7A1622]/5"
+            >
+              <Layers className="h-4 w-4" />
+              <span>+ Crear Kit / Combo</span>
+            </button>
+            <button
+              type="button"
+              onClick={openCreateModal}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#7A1622] px-4 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-[#61111B]"
+            >
+              <Plus className="h-4 w-4" />
+              <span>+ Nuevo Repuesto</span>
+            </button>
+          </div>
         ) : (
           <span className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-600">
             Modo solo lectura (RBAC)
@@ -298,62 +555,99 @@ export function CatalogPage() {
       )}
 
       {/* Barra de búsqueda y filtros */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-        <div className="relative min-w-[240px] flex-1">
-          <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-          <input
-            type="search"
-            value={searchTerm}
-            onChange={(event) => {
-              setSearchTerm(event.target.value)
-              setCurrentPage(1)
-            }}
-            placeholder="Buscar por código, OEM, repuesto, marca o vehículo..."
-            className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#7A1622] focus:outline-none focus:ring-2 focus:ring-[#7A1622]/15"
-          />
+      <div className="space-y-2.5 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="relative min-w-[240px] flex-1">
+            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+            <input
+              type="search"
+              value={searchTerm}
+              onChange={(event) => {
+                setSearchTerm(event.target.value)
+                setCurrentPage(1)
+              }}
+              placeholder="Buscar por código, OEM, repuesto, marca o vehículo..."
+              className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#7A1622] focus:outline-none focus:ring-2 focus:ring-[#7A1622]/15"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <select
+              aria-label="Filtrar por gama"
+              value={gamaFilter}
+              onChange={(event) => {
+                setGamaFilter(event.target.value as 'ALL' | ProductGama)
+                setCurrentPage(1)
+              }}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 focus:border-[#7A1622] focus:outline-none"
+            >
+              <option value="ALL">Todas las gamas</option>
+              <option value="OEM">OEM</option>
+              <option value="Aftermarket">Aftermarket</option>
+              <option value="Genérico">Genérico</option>
+            </select>
+
+            <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-slate-700">
+              <input
+                type="checkbox"
+                checked={onlyDeterminant}
+                onChange={(event) => {
+                  setOnlyDeterminant(event.target.checked)
+                  setCurrentPage(1)
+                }}
+                className="rounded border-slate-300 text-[#7A1622] focus:ring-[#7A1622]"
+              />
+              <span>Con especificación técnica</span>
+            </label>
+
+            <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-slate-700">
+              <input
+                type="checkbox"
+                checked={onlyKits}
+                onChange={(event) => {
+                  setOnlyKits(event.target.checked)
+                  setCurrentPage(1)
+                }}
+                className="rounded border-slate-300 text-[#7A1622] focus:ring-[#7A1622]"
+              />
+              <span>Solo Kits</span>
+            </label>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <select
-            aria-label="Filtrar por gama"
-            value={gamaFilter}
-            onChange={(event) => {
-              setGamaFilter(event.target.value as 'ALL' | ProductGama)
+        <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
+          <SearchableFilterCombobox
+            options={vehicleOptions}
+            value={vehicleFilter}
+            allLabel="Todos los vehículos"
+            placeholder="Buscar vehículo..."
+            ariaLabel="Filtrar por vehículo"
+            onChange={handleVehicleChange}
+          />
+
+          <SearchableFilterCombobox
+            options={engineOptions}
+            value={engineFilter}
+            allLabel="Todas las motorizaciones"
+            placeholder="Buscar motor..."
+            ariaLabel="Filtrar por motorización"
+            onChange={(nextEngine) => {
+              setEngineFilter(nextEngine)
               setCurrentPage(1)
             }}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 focus:border-[#7A1622] focus:outline-none"
-          >
-            <option value="ALL">Todas las gamas</option>
-            <option value="OEM">OEM</option>
-            <option value="Aftermarket">Aftermarket</option>
-            <option value="Genérico">Genérico</option>
-          </select>
+          />
 
-          <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-slate-700">
-            <input
-              type="checkbox"
-              checked={onlyDeterminant}
-              onChange={(event) => {
-                setOnlyDeterminant(event.target.checked)
-                setCurrentPage(1)
-              }}
-              className="rounded border-slate-300 text-[#7A1622] focus:ring-[#7A1622]"
-            />
-            <span>Con especificación técnica</span>
-          </label>
-
-          <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-slate-700">
-            <input
-              type="checkbox"
-              checked={onlyKits}
-              onChange={(event) => {
-                setOnlyKits(event.target.checked)
-                setCurrentPage(1)
-              }}
-              className="rounded border-slate-300 text-[#7A1622] focus:ring-[#7A1622]"
-            />
-            <span>Solo Kits</span>
-          </label>
+          <SearchableFilterCombobox
+            options={categoryOptions}
+            value={categoryFilter}
+            allLabel="Todas las categorías"
+            placeholder="Buscar categoría..."
+            ariaLabel="Filtrar por categoría"
+            onChange={(nextCat) => {
+              setCategoryFilter(nextCat)
+              setCurrentPage(1)
+            }}
+          />
         </div>
       </div>
 
@@ -473,7 +767,11 @@ export function CatalogPage() {
                         {canEdit && (
                           <button
                             type="button"
-                            onClick={() => openEditModal(product)}
+                            onClick={() =>
+                              product.isKit
+                                ? openEditKitModal(product)
+                                : openEditModal(product)
+                            }
                             className="inline-flex items-center gap-1 rounded-lg border border-[#7A1622] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#7A1622] hover:bg-[#7A1622]/5"
                           >
                             <Pencil className="h-3 w-3" />
@@ -591,7 +889,9 @@ export function CatalogPage() {
             <form onSubmit={handleSaveProduct} className="mt-4 space-y-4">
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="block space-y-1 text-xs">
-                  <span className="font-semibold text-slate-700">SKU *</span>
+                  <span className="font-semibold text-slate-700">
+                    Código del repuesto *
+                  </span>
                   <input
                     type="text"
                     required
@@ -713,7 +1013,7 @@ export function CatalogPage() {
                   </span>
                   <input
                     type="number"
-                    min="0"
+                    step="0.01"
                     value={form.marginPercent}
                     onChange={(e) => {
                       const nextMargin = Number(e.target.value) || 0
@@ -739,43 +1039,24 @@ export function CatalogPage() {
                     step="0.01"
                     min="0"
                     value={form.priceUsd}
-                    onChange={(e) =>
-                      setForm((prev) => ({ ...prev, priceUsd: e.target.value }))
-                    }
+                    onChange={(e) => {
+                      const nextPrice = e.target.value
+                      setForm((prev) => ({
+                        ...prev,
+                        priceUsd: nextPrice,
+                        marginPercent: computeMarginFromPrice(
+                          prev.costUsd,
+                          nextPrice,
+                        ),
+                      }))
+                    }}
                     className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-bold text-slate-900 focus:border-[#7A1622] focus:outline-none"
                   />
                 </label>
               </div>
 
-              {/* Opciones de Kit (CU-25) y Variable Determinante (RN-01) */}
+              {/* Especificación Técnica Clave */}
               <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
-                <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-800">
-                  <input
-                    type="checkbox"
-                    checked={form.isKit}
-                    onChange={(e) =>
-                      setForm((prev) => ({ ...prev, isKit: e.target.checked }))
-                    }
-                    className="rounded border-slate-300 text-[#7A1622]"
-                  />
-                  <span>Es un Kit de Mantenimiento / Conjunto (CU-25)</span>
-                </label>
-
-                {form.isKit && (
-                  <input
-                    type="text"
-                    value={form.kitComponentsText}
-                    onChange={(e) =>
-                      setForm((prev) => ({
-                        ...prev,
-                        kitComponentsText: e.target.value,
-                      }))
-                    }
-                    placeholder="SKUs componentes separados por coma (ej. FLT-ACE-968, BUJ-NGK-4P)"
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-[#7A1622] focus:outline-none"
-                  />
-                )}
-
                 <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-800">
                   <input
                     type="checkbox"
@@ -788,7 +1069,10 @@ export function CatalogPage() {
                     }
                     className="rounded border-slate-300 text-[#7A1622]"
                   />
-                  <span>Requiere Variable Técnica Determinante (RN-01)</span>
+                  <span>
+                    Especificación Técnica Clave (ej. diámetro de disco, lado de
+                    montaje, motorización)
+                  </span>
                 </label>
 
                 {form.hasDeterminantVariable && (
@@ -821,17 +1105,17 @@ export function CatalogPage() {
                 )}
               </div>
 
-              {/* Gestor de Equivalencias (RN-02) */}
+              {/* Gestor de Equivalencias */}
               <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
                 <p className="text-xs font-semibold text-slate-800">
-                  Equivalencias y reemplazos (RN-02)
+                  Repuestos Equivalentes y Reemplazos Compatibles
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <input
                     type="text"
                     value={newEqSku}
                     onChange={(e) => setNewEqSku(e.target.value)}
-                    placeholder="SKU equivalente"
+                    placeholder="Código equivalente"
                     className="min-w-[130px] flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
                   />
                   <input
@@ -914,6 +1198,307 @@ export function CatalogPage() {
                     className="rounded-lg bg-[#7A1622] px-4 py-2 text-xs font-semibold text-white hover:bg-[#61111B]"
                   >
                     {editingId ? 'Guardar Cambios' : 'Crear Producto'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal dedicado de Creación / Edición de Kit / Combo */}
+      {kitModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-400/40 p-4 backdrop-blur-[1px]"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="kit-modal-title"
+        >
+          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div className="flex items-center gap-2">
+                <Layers className="h-5 w-5 text-[#7A1622]" />
+                <h2
+                  id="kit-modal-title"
+                  className="text-lg font-bold text-slate-900"
+                >
+                  {editingId
+                    ? `Editar Kit / Combo (${kitForm.sku})`
+                    : 'Crear Kit / Combo de Repuestos'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setKitModalOpen(false)}
+                aria-label="Cerrar modal de kit"
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveKit} className="mt-4 space-y-4">
+              {kitError && (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900">
+                  {kitError}
+                </div>
+              )}
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="block space-y-1 text-xs">
+                  <span className="font-semibold text-slate-700">
+                    Código SKU del Kit *
+                  </span>
+                  <input
+                    type="text"
+                    required
+                    value={kitForm.sku}
+                    onChange={(e) =>
+                      setKitForm((prev) => ({ ...prev, sku: e.target.value }))
+                    }
+                    placeholder="Ej. KIT-AFN-20K"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#7A1622] focus:outline-none"
+                  />
+                </label>
+
+                <label className="block space-y-1 text-xs">
+                  <span className="font-semibold text-slate-700">
+                    Nombre del Kit *
+                  </span>
+                  <input
+                    type="text"
+                    required
+                    value={kitForm.name}
+                    onChange={(e) =>
+                      setKitForm((prev) => ({ ...prev, name: e.target.value }))
+                    }
+                    placeholder="Ej. Kit Afinación Mayor 20.000 km"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#7A1622] focus:outline-none"
+                  />
+                </label>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-3">
+                <label className="block space-y-1 text-xs">
+                  <span className="font-semibold text-slate-700">Marca</span>
+                  <input
+                    type="text"
+                    value={kitForm.brand}
+                    onChange={(e) =>
+                      setKitForm((prev) => ({ ...prev, brand: e.target.value }))
+                    }
+                    placeholder="Ej. ACDelco / Multimarca"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#7A1622] focus:outline-none"
+                  />
+                </label>
+
+                <label className="block space-y-1 text-xs">
+                  <span className="font-semibold text-slate-700">Gama</span>
+                  <select
+                    value={kitForm.gama}
+                    onChange={(e) =>
+                      setKitForm((prev) => ({
+                        ...prev,
+                        gama: e.target.value as ProductGama,
+                      }))
+                    }
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#7A1622] focus:outline-none"
+                  >
+                    <option value="OEM">OEM</option>
+                    <option value="Aftermarket">Aftermarket</option>
+                    <option value="Genérico">Genérico</option>
+                  </select>
+                </label>
+
+                <label className="block space-y-1 text-xs">
+                  <span className="font-semibold text-slate-700">
+                    Vehículos compatibles
+                  </span>
+                  <input
+                    type="text"
+                    value={kitForm.compatibleVehicles}
+                    onChange={(e) =>
+                      setKitForm((prev) => ({
+                        ...prev,
+                        compatibleVehicles: e.target.value,
+                      }))
+                    }
+                    placeholder="Ej. Toyota Corolla 1.8L"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#7A1622] focus:outline-none"
+                  />
+                </label>
+              </div>
+
+              {/* Selector buscable de componentes del catálogo */}
+              <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
+                <div className="space-y-1">
+                  <p className="text-xs font-semibold text-slate-800">
+                    Agregar repuestos del catálogo al Kit *
+                  </p>
+                  <SearchableFilterCombobox
+                    options={individualPartOptions}
+                    value="ALL"
+                    allLabel="Buscar y seleccionar repuesto del catálogo..."
+                    placeholder="Buscar por código o nombre..."
+                    ariaLabel="Agregar componente al kit"
+                    onChange={handleAddKitComponent}
+                  />
+                </div>
+
+                {kitItems.length === 0 ? (
+                  <p className="rounded-lg border border-dashed border-slate-300 bg-white px-3 py-4 text-center text-xs text-slate-500">
+                    Aún no has agregado componentes. Usa el buscador superior
+                    para armar el combo.
+                  </p>
+                ) : (
+                  <ul className="max-h-48 space-y-1.5 overflow-y-auto pr-1">
+                    {kitItems.map((item) => (
+                      <li
+                        key={item.sku}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="font-mono font-bold text-[#7A1622]">
+                            {item.sku}
+                          </p>
+                          <p className="truncate text-slate-700">
+                            {item.name} ·{' '}
+                            <span className="font-semibold text-slate-900">
+                              {formatUsd(item.unitCostUsd)} c/u
+                            </span>
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleUpdateKitComponentQty(item.sku, -1)
+                              }
+                              aria-label={`Disminuir cantidad de ${item.sku}`}
+                              className="px-2 py-1 text-slate-600 hover:text-slate-900"
+                            >
+                              <Minus className="h-3 w-3" />
+                            </button>
+                            <span className="min-w-[24px] text-center font-mono font-bold text-slate-900">
+                              {item.qty}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleUpdateKitComponentQty(item.sku, 1)
+                              }
+                              aria-label={`Aumentar cantidad de ${item.sku}`}
+                              className="px-2 py-1 text-slate-600 hover:text-slate-900"
+                            >
+                              <Plus className="h-3 w-3" />
+                            </button>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveKitComponent(item.sku)}
+                            aria-label={`Quitar ${item.sku}`}
+                            className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              {/* Costo Acumulado + Margen + Precio Venta Bidireccional */}
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div className="space-y-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+                  <span className="block font-semibold text-slate-600">
+                    Costo Acumulado
+                  </span>
+                  <span className="block font-mono text-base font-bold text-slate-900">
+                    {formatUsd(accumulatedKitCostUsd)}
+                  </span>
+                </div>
+
+                <label className="block space-y-1 text-xs">
+                  <span className="font-semibold text-slate-700">
+                    Margen (%)
+                  </span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={kitForm.marginPercent}
+                    onChange={(e) => {
+                      const nextMargin = Number(e.target.value) || 0
+                      setKitForm((prev) => ({
+                        ...prev,
+                        marginPercent: nextMargin,
+                        priceUsd: computePriceFromMargin(
+                          accumulatedKitCostUsd,
+                          nextMargin,
+                        ),
+                      }))
+                    }}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#7A1622] focus:outline-none"
+                  />
+                </label>
+
+                <label className="block space-y-1 text-xs">
+                  <span className="font-semibold text-slate-700">
+                    Precio Venta USD
+                  </span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={kitForm.priceUsd}
+                    onChange={(e) => {
+                      const nextPrice = e.target.value
+                      setKitForm((prev) => ({
+                        ...prev,
+                        priceUsd: nextPrice,
+                        marginPercent: computeMarginFromPrice(
+                          accumulatedKitCostUsd,
+                          nextPrice,
+                        ),
+                      }))
+                    }}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-bold text-slate-900 focus:border-[#7A1622] focus:outline-none"
+                  />
+                </label>
+              </div>
+
+              <div className="flex items-center justify-between border-t border-slate-200 pt-4">
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={kitForm.isActive}
+                    onChange={(e) =>
+                      setKitForm((prev) => ({
+                        ...prev,
+                        isActive: e.target.checked,
+                      }))
+                    }
+                    className="rounded border-slate-300 text-[#7A1622]"
+                  />
+                  <span>Kit activo en catálogo</span>
+                </label>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setKitModalOpen(false)}
+                    className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    className="rounded-lg bg-[#7A1622] px-4 py-2 text-xs font-semibold text-white hover:bg-[#61111B]"
+                  >
+                    {editingId ? 'Guardar Cambios' : 'Crear Kit / Combo'}
                   </button>
                 </div>
               </div>

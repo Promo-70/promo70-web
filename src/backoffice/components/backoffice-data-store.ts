@@ -56,6 +56,9 @@ export interface OfflineConflictRecord {
   stockIssues: ReadonlyArray<OfflineConflictStockIssue>
   cachedBcvRate: string
   currentBcvRate: string
+  conflictingOrderNumber?: string
+  conflictingCustomer?: string
+  conflictingPaymentStatus?: string
 }
 
 export interface PrefilledCreditNote {
@@ -103,7 +106,7 @@ export interface BackofficeDataContextValue {
 
   // Acciones cruzadas
   simulateOfflineStockClash: () => void
-  simulateOfflineRateChange: () => void
+  simulateOfflineRateChange: (newRate?: number) => void
   resolveConflictReleaseWebReservation: (conflictId: string) => void
   resolveConflictSubstituteEquivalent: (
     conflictId: string,
@@ -111,6 +114,17 @@ export interface BackofficeDataContextValue {
     replacementSku: string,
   ) => void
   resolveConflictRequestWarehouseTransfer: (conflictId: string) => void
+  resolveConflictConsolidatePhysicalSale: (conflictId: string) => void
+  resolveConflictBcvRate: (
+    conflictId: string,
+    mode: 'keep_original_rate' | 'apply_current_rate',
+  ) => void
+  resolveOrderIncidentWithEquivalent: (
+    orderId: string,
+    originalSku: string,
+    replacementSku: string,
+  ) => void
+  resolveOrderIncidentWithTransfer: (orderId: string) => void
   sendConflictToFinanceApproval: (conflictId: string) => void
   approveFinanceRateConflict: (conflictId: string) => void
   upsertProduct: (product: CatalogProduct, isEdit: boolean) => void
