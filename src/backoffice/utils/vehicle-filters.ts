@@ -102,6 +102,16 @@ export function matchesVehicleAndEngine(
   selectedVehicle: string,
   selectedEngine: string,
 ): boolean {
+  const hasVehicleOrEngineFilter =
+    selectedVehicle !== 'ALL' || selectedEngine !== 'ALL'
+  if (hasVehicleOrEngineFilter) {
+    if (product.compatibilityScope === 'pending') {
+      return false
+    }
+    if (product.compatibilityScope === 'universal') {
+      return true
+    }
+  }
   if (selectedVehicle !== 'ALL') {
     const [make, model] = selectedVehicle.toLowerCase().split(' ')
     const text = product.compatibleVehicles.toLowerCase()
@@ -119,9 +129,12 @@ export function matchesVehicleAndEngine(
 }
 
 /**
- * Infiere la categoría operativa de un repuesto a partir de su código o descripción.
+ * Infiere la categoría operativa de un repuesto priorizando `product.category`.
  */
 export function inferProductCategory(product: CatalogProduct): string {
+  if (product.category?.trim()) {
+    return product.category.trim()
+  }
   const code = product.sku.toUpperCase()
   const name = product.name.toLowerCase()
   if (code.startsWith('FRN-') || name.includes('freno') || name.includes('pastilla')) {

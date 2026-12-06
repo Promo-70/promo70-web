@@ -482,7 +482,7 @@ export function PosPage() {
   }
 
   return (
-    <div className="mx-auto max-w-screen-2xl space-y-4">
+    <div className="mx-auto w-full max-w-[1600px] space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 border-l-4 border-l-[#7A1622] bg-white p-5 shadow-sm">
         <div>
           <h1 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
@@ -752,6 +752,16 @@ export function PosPage() {
                       <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-700">
                         {product.determinantVariableName}:{' '}
                         {product.determinantVariableValue}
+                      </span>
+                    )}
+                    {product.compatibilityScope === 'universal' && (
+                      <span className="rounded border border-teal-200 bg-teal-50 px-1.5 py-0.5 text-[10px] font-semibold text-teal-700">
+                        Universal
+                      </span>
+                    )}
+                    {product.compatibilityScope === 'pending' && (
+                      <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700">
+                        Pendiente verif.
                       </span>
                     )}
                   </div>

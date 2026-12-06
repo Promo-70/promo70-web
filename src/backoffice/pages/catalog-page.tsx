@@ -18,9 +18,12 @@ import { generateUuidV7 } from '../../common/utils/uuid'
 import { useBackofficeAuth } from '../components/backoffice-auth-store'
 import { useBackofficeData } from '../components/backoffice-data-store'
 import { SearchableFilterCombobox } from '../components/searchable-filter-combobox'
+import { createLocalCatalogService } from '../services/catalog-service'
 import type {
   CatalogProduct,
+  CompatibilityScope,
   EquivalenceType,
+  PricingMode,
   ProductEquivalence,
   ProductGama,
 } from '../types/operations'
@@ -28,23 +31,42 @@ import {
   extractCategoryOptions,
   extractEngineOptionsForVehicle,
   extractVehicleOptions,
+  inferProductCategory,
   matchesCategoryFilter,
   matchesVehicleAndEngine,
 } from '../utils/vehicle-filters'
+
+const EXPLICIT_CATEGORIES = [
+  'Frenos',
+  'Filtros',
+  'Suspensión',
+  'Encendido',
+  'Motor',
+  'Refrigeración',
+  'Transmisión',
+  'Electricidad',
+  'Otros',
+] as const
 
 interface ProductFormState {
   sku: string
   name: string
   brand: string
   gama: ProductGama
+  category: string
   oemCode: string
   costUsd: string
   marginPercent: number
   priceUsd: string
+  pricingMode: PricingMode
+  bandMinPercent: number
+  bandMaxPercent: number
   isActive: boolean
   hasDeterminantVariable: boolean
   determinantVariableName: string
   determinantVariableValue: string
+  compatibilityScope: CompatibilityScope
+  technicalSource: string
   equivalences: ProductEquivalence[]
   warehouseLocation: string
   stockAvailable: number
@@ -75,14 +97,20 @@ function createEmptyFormState(): ProductFormState {
     name: '',
     brand: '',
     gama: 'OEM',
+    category: 'Frenos',
     oemCode: '',
     costUsd: '0.00',
     marginPercent: 30,
     priceUsd: '0.00',
+    pricingMode: 'cost_margin',
+    bandMinPercent: 20,
+    bandMaxPercent: 45,
     isActive: true,
     hasDeterminantVariable: false,
     determinantVariableName: '',
     determinantVariableValue: '',
+    compatibilityScope: 'specific',
+    technicalSource: '',
     equivalences: [],
     warehouseLocation: 'Almacén A · Pasillo 01 · Estante A · Nivel 1',
     stockAvailable: 0,
@@ -109,14 +137,20 @@ function productToFormState(product: CatalogProduct): ProductFormState {
     name: product.name,
     brand: product.brand,
     gama: product.gama,
+    category: inferProductCategory(product),
     oemCode: product.oemCode,
     costUsd: product.costUsd,
     marginPercent: product.marginPercent,
     priceUsd: product.priceUsd,
+    pricingMode: product.pricingMode ?? 'cost_margin',
+    bandMinPercent: product.bandMinPercent ?? 20,
+    bandMaxPercent: product.bandMaxPercent ?? 45,
     isActive: product.isActive,
     hasDeterminantVariable: product.hasDeterminantVariable,
     determinantVariableName: product.determinantVariableName ?? '',
     determinantVariableValue: product.determinantVariableValue ?? '',
+    compatibilityScope: product.compatibilityScope ?? 'specific',
+    technicalSource: product.technicalSource ?? '',
     equivalences: [...product.equivalences],
     warehouseLocation: product.warehouseLocation,
     stockAvailable: product.stockAvailable,
@@ -150,11 +184,22 @@ type CatalogPageSize = (typeof PAGE_SIZE_OPTIONS)[number]
 export function CatalogPage() {
   const { user, bcvRate, currencyMode } = useBackofficeAuth()
   const { products, upsertProduct } = useBackofficeData()
+  const catalogService = useMemo(
+    () =>
+      createLocalCatalogService({
+        getProducts: () => products,
+        upsertProduct,
+      }),
+    [products, upsertProduct],
+  )
   const canEdit =
     user?.role === 'GESTOR_CATALOGO' || user?.role === 'ADMIN_SISTEMA'
 
   const [searchTerm, setSearchTerm] = useState('')
   const [gamaFilter, setGamaFilter] = useState<'ALL' | ProductGama>('ALL')
+  const [compatibilityFilter, setCompatibilityFilter] = useState<
+    'ALL' | CompatibilityScope
+  >('ALL')
   const [vehicleFilter, setVehicleFilter] = useState('ALL')
   const [engineFilter, setEngineFilter] = useState('ALL')
   const [categoryFilter, setCategoryFilter] = useState('ALL')
@@ -192,6 +237,7 @@ export function CatalogPage() {
   const [form, setForm] = useState<ProductFormState>(() =>
     createEmptyFormState(),
   )
+  const [formError, setFormError] = useState<string | null>(null)
   const [kitModalOpen, setKitModalOpen] = useState(false)
   const [kitForm, setKitForm] = useState<KitFormState>(() =>
     createEmptyKitFormState(),
@@ -228,6 +274,13 @@ export function CatalogPage() {
       if (gamaFilter !== 'ALL' && product.gama !== gamaFilter) {
         return false
       }
+      const effectiveScope = product.compatibilityScope ?? 'specific'
+      if (
+        compatibilityFilter !== 'ALL' &&
+        effectiveScope !== compatibilityFilter
+      ) {
+        return false
+      }
       if (!matchesCategoryFilter(product, categoryFilter)) {
         return false
       }
@@ -255,6 +308,7 @@ export function CatalogPage() {
     products,
     searchTerm,
     gamaFilter,
+    compatibilityFilter,
     categoryFilter,
     vehicleFilter,
     engineFilter,
@@ -276,6 +330,7 @@ export function CatalogPage() {
   const openCreateModal = () => {
     setEditingId(null)
     setForm(createEmptyFormState())
+    setFormError(null)
     setNewEqSku('')
     setNewEqBrand('')
     setModalOpen(true)
@@ -284,6 +339,7 @@ export function CatalogPage() {
   const openEditModal = (product: CatalogProduct) => {
     setEditingId(product.id)
     setForm(productToFormState(product))
+    setFormError(null)
     setNewEqSku('')
     setNewEqBrand('')
     setModalOpen(true)
@@ -465,16 +521,50 @@ export function CatalogPage() {
       return
     }
 
+    if (
+      (form.compatibilityScope === 'specific' ||
+        form.compatibilityScope === 'universal') &&
+      !form.technicalSource.trim()
+    ) {
+      setFormError(
+        'La fuente técnica es obligatoria cuando la compatibilidad es específica o universal verificada.',
+      )
+      return
+    }
+
+    if (
+      form.pricingMode === 'band' &&
+      !(
+        form.bandMinPercent <= form.marginPercent &&
+        form.marginPercent <= form.bandMaxPercent
+      )
+    ) {
+      setFormError(
+        'En modo Banda Piso / Techo debe cumplirse: Piso % <= Tarifa Pública % <= Techo %.',
+      )
+      return
+    }
+
+    const isVerified =
+      form.compatibilityScope === 'specific' ||
+      form.compatibilityScope === 'universal'
+
     const nextProduct: CatalogProduct = {
       id: editingId ?? generateUuidV7(),
       sku: form.sku.trim().toUpperCase(),
       name: form.name.trim(),
       brand: form.brand.trim() || 'Genérica',
       gama: form.gama,
+      category: form.category.trim() || undefined,
       oemCode: form.oemCode.trim() || 'N/A',
       costUsd: Number(form.costUsd || 0).toFixed(2),
       marginPercent: form.marginPercent,
       priceUsd: Number(form.priceUsd || 0).toFixed(2),
+      pricingMode: form.pricingMode,
+      bandMinPercent:
+        form.pricingMode === 'band' ? form.bandMinPercent : undefined,
+      bandMaxPercent:
+        form.pricingMode === 'band' ? form.bandMaxPercent : undefined,
       isActive: form.isActive,
       isKit: false,
       kitComponents: [],
@@ -485,13 +575,21 @@ export function CatalogPage() {
       determinantVariableValue: form.hasDeterminantVariable
         ? form.determinantVariableValue.trim()
         : undefined,
+      compatibilityScope: form.compatibilityScope,
+      technicalSource: form.technicalSource.trim() || undefined,
+      verifiedBy: isVerified
+        ? (user?.email ?? 'operador@karsys.com')
+        : undefined,
       equivalences: form.equivalences,
       warehouseLocation: form.warehouseLocation.trim(),
       stockAvailable: form.stockAvailable,
       compatibleVehicles: form.compatibleVehicles.trim(),
     }
 
-    upsertProduct(nextProduct, Boolean(editingId))
+    setFormError(null)
+    void (editingId
+      ? catalogService.updateProduct(nextProduct)
+      : catalogService.createProduct(nextProduct))
     setAuditNotice(
       editingId
         ? `Cambios guardados correctamente para el repuesto ${nextProduct.sku} (${user?.email ?? 'sistema'}).`
@@ -502,7 +600,7 @@ export function CatalogPage() {
   }
 
   return (
-    <div className="mx-auto max-w-screen-2xl space-y-5">
+    <div className="mx-auto w-full max-w-[1600px] space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 border-l-4 border-l-[#7A1622] bg-white p-5 shadow-sm">
         <div>
           <h1 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
@@ -615,7 +713,7 @@ export function CatalogPage() {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
           <SearchableFilterCombobox
             options={vehicleOptions}
             value={vehicleFilter}
@@ -648,21 +746,42 @@ export function CatalogPage() {
               setCurrentPage(1)
             }}
           />
+
+          <select
+            aria-label="Filtrar por estado de compatibilidad"
+            value={compatibilityFilter}
+            onChange={(event) => {
+              setCompatibilityFilter(
+                event.target.value as 'ALL' | CompatibilityScope,
+              )
+              setCurrentPage(1)
+            }}
+            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 focus:border-[#7A1622] focus:outline-none"
+          >
+            <option value="ALL">Todas las compatibilidades</option>
+            <option value="specific">Específicas</option>
+            <option value="universal">Universales</option>
+            <option value="pending">Pendientes</option>
+          </select>
         </div>
       </div>
 
-      {/* Tabla de catálogo (6 columnas limpias) */}
+      {/* Tabla de catálogo (6 columnas limpias, condensada en móvil) */}
       <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-        <div className="max-h-[520px] overflow-auto">
-          <table className="w-full min-w-[780px] border-collapse text-left text-xs">
+        <div className="max-h-[520px] overflow-x-auto overflow-y-auto">
+          <table className="w-full border-collapse text-left text-xs">
             <thead className="sticky top-0 z-10 bg-slate-50">
               <tr className="border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                <th className="px-4 py-3">Código / OEM</th>
-                <th className="px-4 py-3">Repuesto</th>
-                <th className="px-4 py-3">Gama</th>
-                <th className="px-4 py-3 text-right">Costo / Margen</th>
-                <th className="px-4 py-3 text-right">Precio Venta</th>
-                <th className="px-4 py-3 text-right">Estado / Acción</th>
+                <th className="px-3 py-3 sm:px-4">Código / OEM</th>
+                <th className="px-3 py-3 sm:px-4">Repuesto</th>
+                <th className="hidden px-4 py-3 md:table-cell">Gama</th>
+                <th className="hidden px-4 py-3 text-right md:table-cell">
+                  Costo / Margen
+                </th>
+                <th className="px-3 py-3 text-right sm:px-4">Precio Venta</th>
+                <th className="px-3 py-3 text-right sm:px-4">
+                  Estado / Acción
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
@@ -699,9 +818,37 @@ export function CatalogPage() {
                             Kit ({product.kitComponents.length})
                           </span>
                         )}
+                        {product.compatibilityScope === 'universal' && (
+                          <span className="inline-flex items-center rounded bg-[#0D9488]/10 px-1.5 py-0.5 text-[10px] font-bold text-[#0D9488]">
+                            Universal Verificado
+                          </span>
+                        )}
+                        {product.compatibilityScope === 'pending' && (
+                          <span className="inline-flex items-center rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                            Pendiente de verificación
+                          </span>
+                        )}
                       </div>
                       <p className="mt-0.5 text-[11px] text-slate-500">
-                        {product.brand} · {product.compatibleVehicles}
+                        {product.brand} · {inferProductCategory(product)} ·{' '}
+                        {product.compatibleVehicles}
+                      </p>
+                      {product.technicalSource && (
+                        <p
+                          title={
+                            product.verifiedBy
+                              ? `Verificado por: ${product.verifiedBy}`
+                              : product.technicalSource
+                          }
+                          className="mt-0.5 text-[11px] font-medium text-[#0D9488]"
+                        >
+                          Fuente técnica: {product.technicalSource}
+                        </p>
+                      )}
+
+                      <p className="mt-1 text-[11px] text-slate-600 tabular-nums md:hidden">
+                        {product.gama} · Costo {formatUsd(product.costUsd)} (+
+                        {product.marginPercent}%)
                       </p>
 
                       {(product.hasDeterminantVariable ||
@@ -728,18 +875,26 @@ export function CatalogPage() {
                         </div>
                       )}
                     </td>
-                    <td className="px-4 py-3 align-top">
+                    <td className="hidden px-4 py-3 align-top md:table-cell">
                       <span className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-medium text-slate-700">
                         {product.gama}
                       </span>
                     </td>
-                    <td className="px-4 py-3 text-right align-top tabular-nums">
+                    <td className="hidden px-4 py-3 text-right align-top tabular-nums md:table-cell">
                       <p className="font-medium text-slate-800">
                         {formatUsd(product.costUsd)}
                       </p>
                       <p className="text-[11px] text-slate-500">
                         +{product.marginPercent}%
                       </p>
+                      {product.pricingMode === 'band' &&
+                        product.bandMinPercent !== undefined &&
+                        product.bandMaxPercent !== undefined && (
+                          <p className="text-[10px] font-semibold text-[#0D9488]">
+                            Banda {product.bandMinPercent}%–
+                            {product.bandMaxPercent}%
+                          </p>
+                        )}
                     </td>
                     <td className="px-4 py-3 text-right align-top tabular-nums">
                       {(currencyMode === 'USD' || currencyMode === 'DUAL') && (
@@ -866,7 +1021,7 @@ export function CatalogPage() {
           aria-modal="true"
           aria-labelledby="catalog-modal-title"
         >
-          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
+          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-xl sm:p-6">
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <h2
                 id="catalog-modal-title"
@@ -887,6 +1042,15 @@ export function CatalogPage() {
             </div>
 
             <form onSubmit={handleSaveProduct} className="mt-4 space-y-4">
+              {formError && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-800"
+                >
+                  {formError}
+                </div>
+              )}
+
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="block space-y-1 text-xs">
                   <span className="font-semibold text-slate-700">
@@ -933,7 +1097,7 @@ export function CatalogPage() {
                 />
               </label>
 
-              <div className="grid gap-3 sm:grid-cols-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <label className="block space-y-1 text-xs">
                   <span className="font-semibold text-slate-700">Marca</span>
                   <input
@@ -966,6 +1130,25 @@ export function CatalogPage() {
 
                 <label className="block space-y-1 text-xs">
                   <span className="font-semibold text-slate-700">
+                    Categoría
+                  </span>
+                  <select
+                    value={form.category}
+                    onChange={(e) =>
+                      setForm((prev) => ({ ...prev, category: e.target.value }))
+                    }
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#7A1622] focus:outline-none"
+                  >
+                    {EXPLICIT_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="block space-y-1 text-xs">
+                  <span className="font-semibold text-slate-700">
                     Vehículos compatibles
                   </span>
                   <input
@@ -982,77 +1165,231 @@ export function CatalogPage() {
                 </label>
               </div>
 
-              <div className="grid gap-3 sm:grid-cols-3">
+              {/* Compatibilidad y Fuente Técnica */}
+              <div className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 sm:grid-cols-2">
                 <label className="block space-y-1 text-xs">
                   <span className="font-semibold text-slate-700">
-                    Costo USD
+                    Tipo de Compatibilidad
                   </span>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={form.costUsd}
+                  <select
+                    value={form.compatibilityScope}
                     onChange={(e) => {
-                      const nextCost = e.target.value
+                      setFormError(null)
                       setForm((prev) => ({
                         ...prev,
-                        costUsd: nextCost,
-                        priceUsd: computePriceFromMargin(
-                          nextCost,
-                          prev.marginPercent,
-                        ),
+                        compatibilityScope: e.target
+                          .value as CompatibilityScope,
                       }))
                     }}
                     className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#7A1622] focus:outline-none"
-                  />
+                  >
+                    <option value="specific">Específica verificada</option>
+                    <option value="universal">Universal verificada</option>
+                    <option value="pending">Pendiente de verificación</option>
+                  </select>
                 </label>
 
                 <label className="block space-y-1 text-xs">
                   <span className="font-semibold text-slate-700">
-                    Margen (%)
+                    Fuente técnica{' '}
+                    {(form.compatibilityScope === 'specific' ||
+                      form.compatibilityScope === 'universal') && (
+                      <span className="text-[#7A1622]">*</span>
+                    )}
                   </span>
                   <input
-                    type="number"
-                    step="0.01"
-                    value={form.marginPercent}
+                    type="text"
+                    required={
+                      form.compatibilityScope === 'specific' ||
+                      form.compatibilityScope === 'universal'
+                    }
+                    value={form.technicalSource}
                     onChange={(e) => {
-                      const nextMargin = Number(e.target.value) || 0
+                      setFormError(null)
                       setForm((prev) => ({
                         ...prev,
-                        marginPercent: nextMargin,
-                        priceUsd: computePriceFromMargin(
-                          prev.costUsd,
-                          nextMargin,
-                        ),
+                        technicalSource: e.target.value,
+                      }))
+                    }}
+                    placeholder="Ej. Catálogo Bosch / OEM"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#7A1622] focus:outline-none"
+                  />
+                </label>
+              </div>
+
+              {/* Regla de Precio */}
+              <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+                <label className="block space-y-1 text-xs">
+                  <span className="font-semibold text-slate-700">
+                    Regla de Precio
+                  </span>
+                  <select
+                    value={form.pricingMode}
+                    onChange={(e) => {
+                      setFormError(null)
+                      setForm((prev) => ({
+                        ...prev,
+                        pricingMode: e.target.value as PricingMode,
                       }))
                     }}
                     className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#7A1622] focus:outline-none"
-                  />
+                  >
+                    <option value="fixed">Precio fijo</option>
+                    <option value="cost_margin">Costo + Margen %</option>
+                    <option value="band">Banda Piso / Techo</option>
+                  </select>
                 </label>
 
-                <label className="block space-y-1 text-xs">
-                  <span className="font-semibold text-slate-700">
-                    Precio Venta USD
-                  </span>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={form.priceUsd}
-                    onChange={(e) => {
-                      const nextPrice = e.target.value
-                      setForm((prev) => ({
-                        ...prev,
-                        priceUsd: nextPrice,
-                        marginPercent: computeMarginFromPrice(
-                          prev.costUsd,
-                          nextPrice,
-                        ),
-                      }))
-                    }}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-bold text-slate-900 focus:border-[#7A1622] focus:outline-none"
-                  />
-                </label>
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <label className="block space-y-1 text-xs">
+                    <span className="font-semibold text-slate-700">
+                      Costo USD
+                    </span>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={form.costUsd}
+                      onChange={(e) => {
+                        const nextCost = e.target.value
+                        setForm((prev) => ({
+                          ...prev,
+                          costUsd: nextCost,
+                          priceUsd:
+                            prev.pricingMode === 'fixed'
+                              ? prev.priceUsd
+                              : computePriceFromMargin(
+                                  nextCost,
+                                  prev.marginPercent,
+                                ),
+                          marginPercent:
+                            prev.pricingMode === 'fixed'
+                              ? computeMarginFromPrice(nextCost, prev.priceUsd)
+                              : prev.marginPercent,
+                        }))
+                      }}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#7A1622] focus:outline-none"
+                    />
+                  </label>
+
+                  <label className="block space-y-1 text-xs">
+                    <span className="font-semibold text-slate-700">
+                      {form.pricingMode === 'band'
+                        ? 'Tarifa Pública (%)'
+                        : 'Margen (%)'}
+                    </span>
+                    <input
+                      type="number"
+                      step="0.01"
+                      disabled={form.pricingMode === 'fixed'}
+                      value={form.marginPercent}
+                      onChange={(e) => {
+                        const nextMargin = Number(e.target.value) || 0
+                        setFormError(null)
+                        setForm((prev) => ({
+                          ...prev,
+                          marginPercent: nextMargin,
+                          priceUsd: computePriceFromMargin(
+                            prev.costUsd,
+                            nextMargin,
+                          ),
+                        }))
+                      }}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#7A1622] focus:outline-none disabled:bg-slate-100 disabled:text-slate-500"
+                    />
+                  </label>
+
+                  <label className="block space-y-1 text-xs">
+                    <span className="font-semibold text-slate-700">
+                      Precio Venta USD
+                    </span>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={form.priceUsd}
+                      onChange={(e) => {
+                        const nextPrice = e.target.value
+                        setFormError(null)
+                        setForm((prev) => ({
+                          ...prev,
+                          priceUsd: nextPrice,
+                          marginPercent: computeMarginFromPrice(
+                            prev.costUsd,
+                            nextPrice,
+                          ),
+                        }))
+                      }}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-bold text-slate-900 focus:border-[#7A1622] focus:outline-none"
+                    />
+                  </label>
+                </div>
+
+                {form.pricingMode === 'band' && (
+                  <div className="space-y-2 rounded-lg border border-[#0D9488]/30 bg-white p-3">
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <label className="block space-y-1 text-xs">
+                        <span className="font-semibold text-slate-700">
+                          Piso (%)
+                        </span>
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={form.bandMinPercent}
+                          onChange={(e) => {
+                            setFormError(null)
+                            setForm((prev) => ({
+                              ...prev,
+                              bandMinPercent: Number(e.target.value) || 0,
+                            }))
+                          }}
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-[#0D9488] focus:outline-none"
+                        />
+                      </label>
+
+                      <label className="block space-y-1 text-xs">
+                        <span className="font-semibold text-slate-700">
+                          Techo (%)
+                        </span>
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={form.bandMaxPercent}
+                          onChange={(e) => {
+                            setFormError(null)
+                            setForm((prev) => ({
+                              ...prev,
+                              bandMaxPercent: Number(e.target.value) || 0,
+                            }))
+                          }}
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-[#0D9488] focus:outline-none"
+                        />
+                      </label>
+                    </div>
+
+                    {(() => {
+                      const floorUsd = computePriceFromMargin(
+                        form.costUsd,
+                        form.bandMinPercent,
+                      )
+                      const ceilUsd = computePriceFromMargin(
+                        form.costUsd,
+                        form.bandMaxPercent,
+                      )
+                      const floorVes = convertUsdToVes(floorUsd, bcvRate.rate)
+                      const ceilVes = convertUsdToVes(ceilUsd, bcvRate.rate)
+                      return (
+                        <p className="text-[11px] font-medium text-[#0D9488] tabular-nums">
+                          Rango resultante:{' '}
+                          <strong>
+                            {formatUsd(floorUsd)} – {formatUsd(ceilUsd)}
+                          </strong>{' '}
+                          ({formatVes(floorVes)} – {formatVes(ceilVes)})
+                        </p>
+                      )
+                    })()}
+                  </div>
+                )}
               </div>
 
               {/* Especificación Técnica Clave */}
@@ -1214,7 +1551,7 @@ export function CatalogPage() {
           aria-modal="true"
           aria-labelledby="kit-modal-title"
         >
-          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
+          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-xl sm:p-6">
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <div className="flex items-center gap-2">
                 <Layers className="h-5 w-5 text-[#7A1622]" />

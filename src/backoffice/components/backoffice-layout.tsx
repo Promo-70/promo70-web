@@ -312,21 +312,23 @@ export function BackofficeLayout() {
           }
         />
 
-        <main className="flex-1 overflow-y-auto p-4 sm:p-6">
-          {lastSyncNotice && (
-            <div className="mx-auto mb-4 flex max-w-screen-2xl items-center justify-between rounded-xl border border-[#0D9488]/30 bg-[#0D9488]/10 px-4 py-2.5 text-xs font-semibold text-[#0D9488]">
-              <span>{lastSyncNotice}</span>
-              <button
-                type="button"
-                onClick={clearLastSyncNotice}
-                aria-label="Cerrar aviso de sincronización"
-                className="rounded p-0.5 hover:bg-[#0D9488]/15"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-          )}
-          <Outlet />
+        <main className="flex-1 overflow-y-auto px-4 py-4 sm:px-6 lg:px-8">
+          <div className="mx-auto w-full max-w-[1600px]">
+            {lastSyncNotice && (
+              <div className="mb-4 flex items-center justify-between rounded-xl border border-[#0D9488]/30 bg-[#0D9488]/10 px-4 py-2.5 text-xs font-semibold text-[#0D9488]">
+                <span>{lastSyncNotice}</span>
+                <button
+                  type="button"
+                  onClick={clearLastSyncNotice}
+                  aria-label="Cerrar aviso de sincronización"
+                  className="rounded p-0.5 hover:bg-[#0D9488]/15"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            )}
+            <Outlet />
+          </div>
         </main>
       </div>
 

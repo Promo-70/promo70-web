@@ -7,6 +7,10 @@ export type ProductGama = 'OEM' | 'Aftermarket' | 'Genérico'
 
 export type EquivalenceType = 'Directo' | 'Condicionado'
 
+export type CompatibilityScope = 'specific' | 'universal' | 'pending'
+
+export type PricingMode = 'fixed' | 'cost_margin' | 'band'
+
 export interface ProductEquivalence {
   sku: string
   brand: string
@@ -19,16 +23,23 @@ export interface CatalogProduct {
   name: string
   brand: string
   gama: ProductGama
+  category?: string
   oemCode: string
   costUsd: string
   marginPercent: number
   priceUsd: string
+  pricingMode?: PricingMode
+  bandMinPercent?: number
+  bandMaxPercent?: number
   isActive: boolean
   isKit: boolean
   kitComponents: string[]
   hasDeterminantVariable: boolean
   determinantVariableName?: string
   determinantVariableValue?: string
+  compatibilityScope?: CompatibilityScope
+  technicalSource?: string
+  verifiedBy?: string
   equivalences: ProductEquivalence[]
   warehouseLocation: string
   stockAvailable: number
