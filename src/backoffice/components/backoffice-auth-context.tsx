@@ -1,10 +1,11 @@
 import { useCallback, useMemo, useState, type ReactNode } from 'react'
+import { loginWithBackend } from '../../common/api/domains/auth-api'
 import type {
   BcvRateInfo,
   ConnectionStatus,
   CurrencyDisplayMode,
 } from '../../common/types/operational'
-import { ROLE_LABELS } from '../data/navigation'
+import { ALL_INTERNAL_ROLES, ROLE_LABELS } from '../data/navigation'
 import type { BackofficeUser, InternalRole } from '../types/auth'
 import {
   BackofficeAuthContext,
@@ -12,6 +13,16 @@ import {
 } from './backoffice-auth-store'
 
 const STORAGE_KEY = 'karsys_backoffice_user'
+
+function mapBackendRoles(
+  roles: ReadonlyArray<string>,
+  fallbackRole: InternalRole = 'ADMIN_SISTEMA',
+): InternalRole {
+  const matched = roles.find((r): r is InternalRole =>
+    (ALL_INTERNAL_ROLES as ReadonlyArray<string>).includes(r),
+  )
+  return matched ?? fallbackRole
+}
 
 function readStoredUser(): BackofficeUser | null {
   try {
@@ -55,14 +66,24 @@ export function BackofficeAuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const login = useCallback(
-    (email: string, role: InternalRole) => {
-      const normalizedEmail = email.trim() || 'operador@karsys.com'
-      const namePart = normalizedEmail.split('@')[0] || 'Operador'
+    async (
+      email: string,
+      password: string,
+      fallbackRole: InternalRole = 'ADMIN_SISTEMA',
+    ) => {
+      const payload = await loginWithBackend({
+        login: email.trim(),
+        password,
+      })
+      const resolvedRole = mapBackendRoles(payload.user.roles, fallbackRole)
       persistUser({
-        id: '01950000-0000-7000-8000-000000000001',
-        fullName: `${namePart} (${ROLE_LABELS[role]})`,
-        email: normalizedEmail,
-        role,
+        id: payload.user.id,
+        fullName:
+          payload.user.fullName ||
+          `${payload.user.username} (${ROLE_LABELS[resolvedRole]})`,
+        email: payload.user.email,
+        role: resolvedRole,
+        accessToken: payload.accessToken,
       })
     },
     [persistUser],
@@ -107,6 +128,7 @@ export function BackofficeAuthProvider({ children }: { children: ReactNode }) {
   const value = useMemo<BackofficeAuthContextValue>(
     () => ({
       user,
+      accessToken: user?.accessToken ?? null,
       login,
       logout,
       switchRole,

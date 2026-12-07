@@ -1,4 +1,14 @@
-import type { BackofficeRouteMeta, InternalRole } from '../types/auth'
+import type {
+  BackofficeRouteMeta,
+  BackofficeScreenCode,
+  InternalRole,
+} from '../types/auth'
+
+/**
+ * Pantallas visibles en el menú lateral durante el Modo Presentación Sprint 1.
+ */
+export const SPRINT_1_VISIBLE_SCREENS: ReadonlySet<BackofficeScreenCode> =
+  new Set<BackofficeScreenCode>(['BO-02'])
 
 /**
  * Etiquetas legibles en español para los roles internos del Backoffice.
@@ -56,6 +66,7 @@ export const BACKOFFICE_ROUTES: ReadonlyArray<BackofficeRouteMeta> = [
       'ADMIN_SISTEMA',
       'VENDEDOR_MOSTRADOR',
       'VENDEDOR_REMOTO',
+      'ALMACENISTA',
       'COMPRADOR',
     ],
     description:

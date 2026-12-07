@@ -1,8 +1,10 @@
-import { Lock, LogIn, Mail } from 'lucide-react'
+import { KeyRound, Lock, LogIn, Mail } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
+import { toHomologatedAppError } from '../../common/api/graphql-client'
 import { HomologatedErrorAlert } from '../../common/components/homologated-error-alert'
 import type { AppError } from '../../common/types/operational'
+import { ApiHealthBadge } from '../components/api-health-badge'
 import { useBackofficeAuth } from '../components/backoffice-auth-store'
 import { ALL_INTERNAL_ROLES, ROLE_LABELS } from '../data/navigation'
 import type { InternalRole } from '../types/auth'
@@ -22,28 +24,47 @@ export function AdminLoginPage() {
   const location = useLocation()
   const state = location.state as LocationState | null
 
-  const [email, setEmail] = useState('operador@karsys.com')
+  const [email, setEmail] = useState('taller.prueba@example.test')
   const [password, setPassword] = useState('')
   const [role, setRole] = useState<InternalRole>('ADMIN_SISTEMA')
+  const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState<AppError | null>(null)
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
 
     if (!email.trim() || !password.trim()) {
       setError({
         code: 'VAL-001',
         title: 'Credenciales incompletas',
-        message: 'Debes ingresar tu correo corporativo y contraseña para continuar.',
+        message: 'Debes ingresar tu correo o usuario y contraseña para continuar.',
         severity: 'warning',
       })
       return
     }
 
     setError(null)
-    login(email, role)
-    const target = state?.from?.pathname || '/admin'
-    navigate(target, { replace: true })
+    setIsSubmitting(true)
+    try {
+      await login(email, password, role)
+      const target = state?.from?.pathname || '/admin/catalogo'
+      navigate(target, { replace: true })
+    } catch (err) {
+      setError(
+        toHomologatedAppError(
+          err,
+          'No se pudo iniciar sesión con las credenciales indicadas.',
+        ),
+      )
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
+  const handleFillDemoCredentials = () => {
+    setEmail('taller.prueba@example.test')
+    setPassword('clave-de-prueba-1')
+    setError(null)
   }
 
   return (
@@ -55,13 +76,16 @@ export function AdminLoginPage() {
             alt="Logo Karsys Motriz"
             className="h-14 w-auto object-contain"
           />
-          <div className="space-y-0.5">
+          <div className="space-y-1">
             <h1 className="text-xl font-bold tracking-tight text-slate-900">
               Acceso Administrativo
             </h1>
             <p className="text-xs font-medium text-slate-500">
-              Inicia sesión con tu cuenta operativa interna
+              Inicia sesión contra el servidor GraphQL de Karsys Motriz
             </p>
+            <div className="pt-1">
+              <ApiHealthBadge />
+            </div>
           </div>
         </div>
 
@@ -136,13 +160,27 @@ export function AdminLoginPage() {
             </select>
           </div>
 
-          <button
-            type="submit"
-            className="mt-2 flex w-full items-center justify-center gap-2 rounded-lg bg-[#7A1622] px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-[#61111B] focus:outline-none focus:ring-2 focus:ring-[#7A1622]/30"
-          >
-            <LogIn className="h-4 w-4" />
-            <span>Ingresar al Backoffice</span>
-          </button>
+          <div className="flex flex-col gap-2 pt-1">
+            <button
+              type="button"
+              onClick={handleFillDemoCredentials}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#0D9488]/40 bg-[#0D9488]/5 px-3 py-2 text-xs font-semibold text-[#0D9488] transition-colors hover:bg-[#0D9488]/10"
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              <span>Cargar credenciales de prueba (Demo)</span>
+            </button>
+
+            <button
+              type="submit"
+              disabled={isSubmitting}
+              className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#7A1622] px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-[#61111B] focus:outline-none focus:ring-2 focus:ring-[#7A1622]/30 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <LogIn className="h-4 w-4" />
+              <span>
+                {isSubmitting ? 'Autenticando...' : 'Ingresar al Backoffice'}
+              </span>
+            </button>
+          </div>
         </form>
       </div>
     </div>

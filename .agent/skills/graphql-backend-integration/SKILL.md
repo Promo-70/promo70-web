@@ -13,7 +13,8 @@ Esta skill documenta el contrato real verificado en `promo70-backend` (`schema.g
 
 - **Variable de entorno:** `VITE_API_URL` (en `.env.local` / Coolify).
 - **Valor por defecto / remoto desplegado:** `https://promo70api.amoreno.online`
-- **Endpoint único GraphQL:** `POST ${import.meta.env.VITE_API_URL ?? 'https://promo70api.amoreno.online'}/graphql`
+- **Endpoint único GraphQL:** `POST ${import.meta.env.VITE_API_URL}/graphql` (en desarrollo local proxeado por `vite.config.ts` vía `/graphql` para evitar bloqueos CORS).
+- **Healthcheck:** `GET /health` (proxeado en dev, `${VITE_API_URL}/health` en producción).
 - **Headers estándar:**
   - `Content-Type: application/json`
   - `x-lang: es` (resuelve mensajes localizados en español en el backend)
@@ -159,10 +160,11 @@ export async function graphqlRequest<
 ### 3.4 Códigos alternos, Equivalencias y Compatibilidades (`CatalogResolver`)
 - **Códigos alternos:**
   - `productAlternateCodes(productId: BigInt!): [ProductAlternateCode!]!`
-  - `createProductAlternateCode(data: ProductAlternateCodeCreateInput!)` *(requiere Bearer)*: `{ productId, alternateCode, brandReference, technicalSourceId }`
+  - `createProductAlternateCode(data: ProductAlternateCodeCreateInput!)` *(requiere Bearer)*: `{ productId, alternateCode, brandReference, technicalSourceId }` (el código se guarda en mayúsculas y debe diferir del `oemCode` del producto ignorando espacios y guiones).
+  - `updateProductAlternateCode(id: BigInt!, data: ProductAlternateCodeUpdateInput!)`, `deleteProductAlternateCode(id: BigInt!)`.
 - **Equivalencias:**
   - `productEquivalences(productId: BigInt!): [ProductEquivalence!]!`
-  - `createProductEquivalence(data: ProductEquivalenceCreateInput!)` *(requiere Bearer)*: `{ productId, equivalentProductId, technicalSourceId, notes?, isBidirectional? }`
+  - `createProductEquivalence(data: ProductEquivalenceCreateInput!)` *(requiere Bearer)*: `{ productId, equivalentProductId, technicalSourceId, notes?, isBidirectional? }`. En `Product` se consultan como `productEquivalencesAsProduct` y `productEquivalencesAsEquivalentProduct`.
 - **Compatibilidades:**
   - `productCompatibilities(productId: BigInt!, skip?: Int, take?: Int): [ProductCompatibility!]!`
   - Campos: `id`, `publicId`, `productId`, `carId`, `engineId`, `technicalSourceId`, `determinantVariableValue`, `notes`, `verifiedBy`, `verifiedByUser { id fullName email }`, `technicalSource { id title sourceType }`, `car`, `engine`

@@ -8,7 +8,12 @@ import type { BackofficeUser, InternalRole } from '../types/auth'
 
 export interface BackofficeAuthContextValue {
   user: BackofficeUser | null
-  login: (email: string, role: InternalRole) => void
+  accessToken: string | null
+  login: (
+    email: string,
+    password: string,
+    fallbackRole?: InternalRole,
+  ) => Promise<void>
   logout: () => void
   switchRole: (role: InternalRole) => void
   bcvRate: BcvRateInfo

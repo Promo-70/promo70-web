@@ -49,6 +49,7 @@ export interface BackofficeUser {
   fullName: string
   email: string
   role: InternalRole
+  accessToken?: string | null
 }
 
 /**

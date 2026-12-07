@@ -71,14 +71,7 @@ export function BackofficeRoutes() {
           >
             <Route
               index
-              element={
-                <RoleGuard
-                  screenCode="BO-01"
-                  allowedRoles={BACKOFFICE_ROUTES[0].allowedRoles}
-                >
-                  <AdminDashboardPage />
-                </RoleGuard>
-              }
+              element={<Navigate to="/admin/catalogo" replace />}
             />
 
             {subRoutes.map((routeMeta) => {
