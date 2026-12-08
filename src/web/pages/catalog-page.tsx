@@ -1,27 +1,32 @@
-import { useMemo, useState, type FormEvent } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMemo, useRef, useState, type FormEvent } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import {
   AlertTriangle,
   Car,
-  Phone,
+  ChevronLeft,
+  ChevronRight,
+  Loader2,
   RotateCcw,
   Search,
   Sparkles,
-  Tag,
 } from 'lucide-react'
 import karsysHeroImg from '../../assets/karsys-hero.jpg'
 import {
-  BUSINESS_CONTACT,
-  CURRENT_BCV_RATE,
-  buildWhatsAppUrl,
-} from '../../shared/data/mock-business'
-import {
-  MOCK_CATALOG_PARTS,
-  MOCK_VEHICLES,
-  isPromotionActive,
-  normalizeCode,
-  type CatalogVehicleSpec,
-} from '../../shared/data/mock-catalog'
+  fetchCatalogProducts,
+  fetchProductCategories,
+  fetchVehicleBrands,
+  fetchVehicleModels,
+  fetchVehicleYears,
+  mapCatalogProductToCatalogPart,
+  mapPublicProductToCatalogPart,
+  searchPartsByCode,
+  searchPartsByVehicle,
+  type ApiCatalogPart,
+  type GqlVariantRequired,
+} from '../../shared/api/stock-api'
+import { ErrorBanner } from '../../shared/components/error-banner'
+import { CURRENT_BCV_RATE } from '../../shared/data/mock-business'
 import type { SavedVehicle } from '../../shared/types/domain'
 import { formatDateVe, formatVes } from '../../shared/utils/formatters'
 import {
@@ -33,39 +38,89 @@ import { useClientSession } from '../context/use-client-session'
 
 type SearchTab = 'vehicle' | 'code'
 
-const CATEGORIES = [
-  'Todas',
-  'Frenos',
-  'Filtración',
-  'Encendido',
-  'Transmisión',
-  'Motor',
-  'Suspensión',
-] as const
+const ITEMS_PER_PAGE = 12
+
+interface AppliedVehicleFilter {
+  brandId: string
+  modelId: string
+  year: number
+  carId?: string
+  determinantValue?: string
+  determinantVariableName?: string
+  label: string
+}
 
 /**
- * Catálogo público de repuestos de Karsys con diseño editorial moderno en armonía
- * con la página de inicio (UI-WEB-001, UT-WEB-003, IT-SE-001/002, IT-SC-003).
+ * Catálogo público de repuestos de Karsys conectado a GraphQL (módulos Stock y Catalog).
+ * Cumple RN-01 (desempate por variante/variable determinante), RN-02 (fuentes citadas)
+ * y RN-19 (solo campos públicos autorizados).
  */
 export function CatalogPage() {
   const { savedVehicles, addToCart } = useClientSession()
+  const queryClient = useQueryClient()
   const [searchParams, setSearchParams] = useSearchParams()
 
   const categoryParam = searchParams.get('categoria')
-  const selectedCategory: string =
-    categoryParam &&
-    (CATEGORIES as readonly string[]).includes(categoryParam)
-      ? categoryParam
-      : 'Todas'
 
-  const setSelectedCategory = (category: string) => {
+  const [activeTab, setActiveTab] = useState<SearchTab>('vehicle')
+  const [onlyAvailable, setOnlyAvailable] = useState<boolean>(false)
+  const [sortBy, setSortBy] = useState<CatalogSortOption>('featured')
+  const [currentPage, setCurrentPage] = useState<number>(1)
+  const resultsTopRef = useRef<HTMLDivElement | null>(null)
+
+  // Estado búsqueda por código o nombre
+  const [codeInput, setCodeInput] = useState<string>('')
+  const [appliedCodeQuery, setAppliedCodeQuery] = useState<string>('')
+
+  // Estado búsqueda por vehículo + variantes dinámicas desde GraphQL (RN-01)
+  const [selectedBrandId, setSelectedBrandId] = useState<string>('')
+  const [selectedModelId, setSelectedModelId] = useState<string>('')
+  const [selectedYear, setSelectedYear] = useState<string>('')
+  const [selectedCarId, setSelectedCarId] = useState<string>('')
+  const [selectedCarLabel, setSelectedCarLabel] = useState<string>('')
+  const [selectedDeterminantValue, setSelectedDeterminantValue] =
+    useState<string>('')
+  const [selectedDeterminantLabel, setSelectedDeterminantLabel] =
+    useState<string>('')
+
+  const [appliedVehicleFilter, setAppliedVehicleFilter] =
+    useState<AppliedVehicleFilter | null>(null)
+
+  // 1. Categorías activas del catálogo
+  const categoriesQuery = useQuery({
+    queryKey: ['catalog', 'categories'],
+    queryFn: ({ signal }) => fetchProductCategories(signal),
+    staleTime: 5 * 60_000,
+  })
+
+  const categories = useMemo(
+    () => categoriesQuery.data ?? [],
+    [categoriesQuery.data],
+  )
+
+  const selectedCategoryObj = useMemo(() => {
+    if (!categoryParam) return undefined
+    const target = categoryParam.trim().toLowerCase()
+    return categories.find(
+      (cat) =>
+        cat.name.toLowerCase() === target || cat.slug.toLowerCase() === target,
+    )
+  }, [categories, categoryParam])
+
+  const selectedCategoryName = selectedCategoryObj?.name ?? 'Todas'
+  const selectedCategoryId = selectedCategoryObj?.id
+
+  const setSelectedCategory = (categoryName: string) => {
+    setSelectedDeterminantValue('')
+    setSelectedDeterminantLabel('')
+    setCurrentPage(1)
     setSearchParams(
       (prev) => {
         const next = new URLSearchParams(prev)
-        if (category === 'Todas') {
+        if (categoryName === 'Todas') {
           next.delete('categoria')
         } else {
-          next.set('categoria', category)
+          next.set('categoria', categoryName)
         }
         return next
       },
@@ -73,197 +128,334 @@ export function CatalogPage() {
     )
   }
 
-  const [activeTab, setActiveTab] = useState<SearchTab>('vehicle')
-  const [onlyAvailable, setOnlyAvailable] = useState<boolean>(false)
-  const [sortBy, setSortBy] = useState<CatalogSortOption>('featured')
+  // 2. Selectores encadenados de vehículo (Stock: vehicleBrands -> vehicleModels -> vehicleYears)
+  const brandsQuery = useQuery({
+    queryKey: ['stock', 'vehicleBrands'],
+    queryFn: ({ signal }) => fetchVehicleBrands(signal),
+    staleTime: 5 * 60_000,
+  })
 
-  // Estado búsqueda por código o texto
-  const [codeInput, setCodeInput] = useState<string>('')
-  const [appliedCodeQuery, setAppliedCodeQuery] = useState<string>('')
+  const modelsQuery = useQuery({
+    queryKey: ['stock', 'vehicleModels', selectedBrandId],
+    queryFn: ({ signal }) => fetchVehicleModels(selectedBrandId, signal),
+    enabled: selectedBrandId.length > 0,
+    staleTime: 5 * 60_000,
+  })
 
-  // Estado búsqueda por vehículo + variable técnica determinante (RN-01)
-  const [selectedBrand, setSelectedBrand] = useState<string>('')
-  const [selectedModel, setSelectedModel] = useState<string>('')
-  const [selectedYear, setSelectedYear] = useState<string>('')
-  const [selectedVariant, setSelectedVariant] = useState<string>('')
+  const yearsQuery = useQuery({
+    queryKey: ['stock', 'vehicleYears', selectedModelId],
+    queryFn: ({ signal }) => fetchVehicleYears(selectedModelId, signal),
+    enabled: selectedModelId.length > 0,
+    staleTime: 5 * 60_000,
+  })
 
-  // Filtro de vehículo confirmado (solo se actualiza cuando la consulta es válida)
-  const [appliedVehicleFilter, setAppliedVehicleFilter] = useState<{
-    vehicleId: string
-    variant?: string
-    label: string
-  } | null>(null)
+  const brands = useMemo(() => brandsQuery.data ?? [], [brandsQuery.data])
+  const models = useMemo(() => modelsQuery.data ?? [], [modelsQuery.data])
+  const years = useMemo(() => yearsQuery.data ?? [], [yearsQuery.data])
 
-  const brands = useMemo(
-    () => Array.from(new Set(MOCK_VEHICLES.map((v) => v.brand))),
-    [],
-  )
+  const parsedSelectedYear = selectedYear ? Number(selectedYear) : null
+  const hasVehicleBaseSelection =
+    selectedBrandId.length > 0 &&
+    selectedModelId.length > 0 &&
+    parsedSelectedYear !== null &&
+    Number.isFinite(parsedSelectedYear)
 
-  const models = useMemo(
-    () =>
-      Array.from(
-        new Set(
-          MOCK_VEHICLES.filter((v) => v.brand === selectedBrand).map(
-            (v) => v.model,
-          ),
-        ),
+  // 3. Sondeo / consulta de compatibilidad por vehículo (Stock: searchByVehicle)
+  const vehicleSearchQuery = useQuery({
+    queryKey: [
+      'stock',
+      'searchByVehicle',
+      selectedBrandId,
+      selectedModelId,
+      parsedSelectedYear,
+      selectedCarId,
+      selectedCategoryId ?? '',
+      selectedDeterminantValue,
+    ],
+    queryFn: ({ signal }) =>
+      searchPartsByVehicle(
+        {
+          brandId: selectedBrandId,
+          modelId: selectedModelId,
+          year: parsedSelectedYear as number,
+          ...(selectedCarId ? { carId: selectedCarId } : {}),
+          ...(selectedCategoryId ? { categoryId: selectedCategoryId } : {}),
+          ...(selectedDeterminantValue
+            ? { determinantValue: selectedDeterminantValue }
+            : {}),
+        },
+        signal,
       ),
-    [selectedBrand],
-  )
+    enabled: hasVehicleBaseSelection,
+  })
 
-  const years = useMemo(
-    () =>
-      MOCK_VEHICLES.filter(
-        (v) => v.brand === selectedBrand && v.model === selectedModel,
-      ).map((v) => String(v.year)),
-    [selectedBrand, selectedModel],
-  )
+  const requiredVariant: GqlVariantRequired | null =
+    vehicleSearchQuery.data?.__typename === 'VariantRequired'
+      ? vehicleSearchQuery.data
+      : null
 
-  const matchedVehicle: CatalogVehicleSpec | undefined = useMemo(
-    () =>
-      MOCK_VEHICLES.find(
-        (v) =>
-          v.brand === selectedBrand &&
-          v.model === selectedModel &&
-          String(v.year) === selectedYear,
-      ),
-    [selectedBrand, selectedModel, selectedYear],
-  )
-
-  const requiresDeterminantVariable =
-    matchedVehicle !== undefined && matchedVehicle.variants.length > 1
+  const vehicleSearchResult =
+    vehicleSearchQuery.data?.__typename === 'ProductSearchResult'
+      ? vehicleSearchQuery.data
+      : null
 
   const canSubmitVehicleQuery =
-    matchedVehicle !== undefined &&
-    (!requiresDeterminantVariable || selectedVariant.trim().length > 0)
+    hasVehicleBaseSelection &&
+    !vehicleSearchQuery.isFetching &&
+    requiredVariant === null &&
+    vehicleSearchResult !== null
 
-  const activePromotions = useMemo(
-    () => MOCK_CATALOG_PARTS.filter((part) => isPromotionActive(part)),
-    [],
-  )
+  // 4. Búsqueda por código OEM/alterno (Stock: searchByCode) con respaldo por nombre (Catalog: products)
+  const isCodeSearchActive = activeTab === 'code' && appliedCodeQuery.length > 0
 
-  const handleBrandChange = (brand: string) => {
-    setSelectedBrand(brand)
-    setSelectedModel('')
+  const codeSearchQuery = useQuery({
+    queryKey: [
+      'stock',
+      'searchByCodeOrText',
+      appliedCodeQuery,
+      selectedCategoryId ?? '',
+    ],
+    queryFn: async ({ signal }) => {
+      const stockResult = await searchPartsByCode(appliedCodeQuery, signal)
+      if (stockResult.total > 0) {
+        return {
+          items: stockResult.items.map((item) =>
+            mapPublicProductToCatalogPart(item),
+          ),
+          emptyMessage: null as string | null,
+        }
+      }
+
+      const textMatches = await fetchCatalogProducts(
+        {
+          search: appliedCodeQuery,
+          categoryId: selectedCategoryId,
+          take: 50,
+        },
+        signal,
+      )
+      if (textMatches.length > 0) {
+        return {
+          items: textMatches.map(mapCatalogProductToCatalogPart),
+          emptyMessage: null as string | null,
+        }
+      }
+
+      return {
+        items: [] as ApiCatalogPart[],
+        emptyMessage:
+          stockResult.emptyMessage?.text ??
+          'No encontramos repuestos que coincidan con tu búsqueda.',
+      }
+    },
+    enabled: isCodeSearchActive,
+  })
+
+  // 5. Listado general del catálogo (Catalog: products) cuando no hay búsqueda específica aplicada
+  const isVehicleFilterActive =
+    activeTab === 'vehicle' && appliedVehicleFilter !== null
+  const isBrowseMode = !isVehicleFilterActive && !isCodeSearchActive
+
+  const catalogProductsQuery = useQuery({
+    queryKey: ['catalog', 'products', 'all'],
+    queryFn: async ({ signal }) => {
+      const products = await fetchCatalogProducts({ take: 100 }, signal)
+      return products.map(mapCatalogProductToCatalogPart)
+    },
+    enabled: isBrowseMode,
+  })
+
+  const handleBrandChange = (brandId: string) => {
+    setSelectedBrandId(brandId)
+    setSelectedModelId('')
     setSelectedYear('')
-    setSelectedVariant('')
+    setSelectedCarId('')
+    setSelectedCarLabel('')
+    setSelectedDeterminantValue('')
+    setSelectedDeterminantLabel('')
     setAppliedVehicleFilter(null)
   }
 
-  const handleModelChange = (model: string) => {
-    setSelectedModel(model)
+  const handleModelChange = (modelId: string) => {
+    setSelectedModelId(modelId)
     setSelectedYear('')
-    setSelectedVariant('')
+    setSelectedCarId('')
+    setSelectedCarLabel('')
+    setSelectedDeterminantValue('')
+    setSelectedDeterminantLabel('')
     setAppliedVehicleFilter(null)
   }
 
   const handleYearChange = (year: string) => {
     setSelectedYear(year)
-    setSelectedVariant('')
+    setSelectedCarId('')
+    setSelectedCarLabel('')
+    setSelectedDeterminantValue('')
+    setSelectedDeterminantLabel('')
+    setAppliedVehicleFilter(null)
+  }
+
+  const handleVariantSelection = (value: string) => {
+    if (!requiredVariant) return
+    const matchedOption = requiredVariant.options.find(
+      (opt) => opt.value === value,
+    )
+    if (requiredVariant.field === 'carId') {
+      setSelectedCarId(value)
+      setSelectedCarLabel(matchedOption?.label ?? '')
+      setSelectedDeterminantValue('')
+      setSelectedDeterminantLabel('')
+    } else {
+      setSelectedDeterminantValue(value)
+      setSelectedDeterminantLabel(
+        matchedOption
+          ? `${requiredVariant.variable}: ${matchedOption.label}`
+          : '',
+      )
+    }
     setAppliedVehicleFilter(null)
   }
 
   const handleVehicleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (!matchedVehicle || !canSubmitVehicleQuery) {
+    if (!canSubmitVehicleQuery || parsedSelectedYear === null) {
       return
     }
-    const effectiveVariant = requiresDeterminantVariable
-      ? selectedVariant
-      : matchedVehicle.variants[0]
+    const brandName =
+      brands.find((b) => b.id === selectedBrandId)?.name ?? selectedBrandId
+    const modelName =
+      models.find((m) => m.id === selectedModelId)?.name ?? selectedModelId
+
+    const parts = [`${brandName} ${modelName} ${parsedSelectedYear}`]
+    if (selectedCarLabel) parts.push(selectedCarLabel)
+    if (selectedDeterminantLabel) parts.push(selectedDeterminantLabel)
 
     setAppliedVehicleFilter({
-      vehicleId: matchedVehicle.id,
-      variant: effectiveVariant,
-      label: `${matchedVehicle.brand} ${matchedVehicle.model} ${matchedVehicle.year}${
-        effectiveVariant ? ` · ${effectiveVariant}` : ''
-      }`,
+      brandId: selectedBrandId,
+      modelId: selectedModelId,
+      year: parsedSelectedYear,
+      carId: selectedCarId || undefined,
+      determinantValue: selectedDeterminantValue || undefined,
+      determinantVariableName:
+        selectedCategoryObj?.determinantVariableName ?? undefined,
+      label: parts.join(' · '),
     })
+    setCurrentPage(1)
   }
 
   const handleCodeSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     setAppliedCodeQuery(codeInput.trim())
+    setCurrentPage(1)
   }
 
-  const handleApplySavedVehicle = (saved: SavedVehicle) => {
-    const spec = MOCK_VEHICLES.find(
-      (v) =>
-        v.brand.toLowerCase() === saved.brand.toLowerCase() &&
-        v.model.toLowerCase() === saved.model.toLowerCase() &&
-        v.year === saved.year,
-    )
+  const handleApplySavedVehicle = async (saved: SavedVehicle) => {
     setActiveTab('vehicle')
-    setSelectedBrand(saved.brand)
-    setSelectedModel(saved.model)
-    setSelectedYear(String(saved.year))
-    setSelectedVariant(saved.engine)
-    if (spec) {
-      setAppliedVehicleFilter({
-        vehicleId: spec.id,
-        variant: saved.engine,
-        label: `${saved.alias} (${saved.brand} ${saved.model} ${saved.year} · ${saved.engine})`,
-      })
+    setSelectedCarId('')
+    setSelectedCarLabel('')
+    setSelectedDeterminantValue('')
+    setSelectedDeterminantLabel('')
+    setAppliedVehicleFilter(null)
+
+    const availableBrands =
+      brands.length > 0
+        ? brands
+        : await queryClient.fetchQuery({
+            queryKey: ['stock', 'vehicleBrands'],
+            queryFn: ({ signal }) => fetchVehicleBrands(signal),
+          })
+
+    const matchedBrand = availableBrands.find(
+      (b) => b.name.toLowerCase() === saved.brand.toLowerCase(),
+    )
+    if (!matchedBrand) {
+      setSelectedBrandId('')
+      setSelectedModelId('')
+      setSelectedYear('')
+      return
     }
+    setSelectedBrandId(matchedBrand.id)
+
+    const availableModels = await queryClient.fetchQuery({
+      queryKey: ['stock', 'vehicleModels', matchedBrand.id],
+      queryFn: ({ signal }) => fetchVehicleModels(matchedBrand.id, signal),
+    })
+    const matchedModel = availableModels.find(
+      (m) => m.name.toLowerCase() === saved.model.toLowerCase(),
+    )
+    if (!matchedModel) {
+      setSelectedModelId('')
+      setSelectedYear('')
+      return
+    }
+    setSelectedModelId(matchedModel.id)
+
+    const availableYears = await queryClient.fetchQuery({
+      queryKey: ['stock', 'vehicleYears', matchedModel.id],
+      queryFn: ({ signal }) => fetchVehicleYears(matchedModel.id, signal),
+    })
+    setSelectedYear(
+      availableYears.includes(saved.year) ? String(saved.year) : '',
+    )
   }
 
   const handleResetFilters = () => {
     setCodeInput('')
     setAppliedCodeQuery('')
-    setSelectedBrand('')
-    setSelectedModel('')
+    setSelectedBrandId('')
+    setSelectedModelId('')
     setSelectedYear('')
-    setSelectedVariant('')
+    setSelectedCarId('')
+    setSelectedCarLabel('')
+    setSelectedDeterminantValue('')
+    setSelectedDeterminantLabel('')
     setAppliedVehicleFilter(null)
     setSelectedCategory('Todas')
     setOnlyAvailable(false)
     setSortBy('featured')
+    setCurrentPage(1)
   }
 
-  // Subconjunto base tras búsqueda por vehículo o código (para contar cada categoría)
-  const baseMatchedParts = useMemo(() => {
-    return MOCK_CATALOG_PARTS.filter((part) => {
-      if (activeTab === 'vehicle' && appliedVehicleFilter) {
-        return part.compatibleVehicles.some(
-          (compat) =>
-            compat.vehicleId === appliedVehicleFilter.vehicleId &&
-            (!appliedVehicleFilter.variant ||
-              compat.variant === appliedVehicleFilter.variant),
-        )
-      }
-
-      if (activeTab === 'code' && appliedCodeQuery.length > 0) {
-        const queryNorm = normalizeCode(appliedCodeQuery)
-        const queryLower = appliedCodeQuery.toLowerCase()
-        const matchesCode =
-          normalizeCode(part.code).includes(queryNorm) ||
-          part.alternateCodes.some((alt) =>
-            normalizeCode(alt).includes(queryNorm),
-          )
-        const matchesText =
-          part.name.toLowerCase().includes(queryLower) ||
-          part.brand.toLowerCase().includes(queryLower) ||
-          part.category.toLowerCase().includes(queryLower)
-
-        return matchesCode || matchesText
-      }
-
-      return true
-    })
-  }, [activeTab, appliedVehicleFilter, appliedCodeQuery])
-
-  const categoryCounts = useMemo(() => {
-    const counts: Record<string, number> = { Todas: baseMatchedParts.length }
-    for (const part of baseMatchedParts) {
-      counts[part.category] = (counts[part.category] ?? 0) + 1
+  // Conjunto de repuestos activos según el modo (vehículo, código/texto o catálogo general)
+  const activeParts: ApiCatalogPart[] = useMemo(() => {
+    if (isVehicleFilterActive && vehicleSearchResult) {
+      return vehicleSearchResult.items.map((item) =>
+        mapPublicProductToCatalogPart(
+          item,
+          appliedVehicleFilter?.determinantVariableName,
+        ),
+      )
     }
-    return counts
-  }, [baseMatchedParts])
+    if (isCodeSearchActive && codeSearchQuery.data) {
+      return codeSearchQuery.data.items
+    }
+    if (isBrowseMode && catalogProductsQuery.data) {
+      return catalogProductsQuery.data
+    }
+    return []
+  }, [
+    isVehicleFilterActive,
+    vehicleSearchResult,
+    appliedVehicleFilter,
+    isCodeSearchActive,
+    codeSearchQuery.data,
+    isBrowseMode,
+    catalogProductsQuery.data,
+  ])
 
   const filteredParts = useMemo(() => {
-    const list = baseMatchedParts.filter((part) => {
-      if (selectedCategory !== 'Todas' && part.category !== selectedCategory) {
-        return false
+    const selectedSlug = selectedCategoryObj?.slug.toLowerCase()
+    const list = activeParts.filter((part) => {
+      if (selectedCategoryObj && selectedSlug) {
+        const partSlug = part.categorySlug?.toLowerCase()
+        const matchesBySlug =
+          partSlug !== undefined &&
+          (partSlug === selectedSlug || partSlug.startsWith(`${selectedSlug}/`))
+        const matchesByName =
+          part.category.toLowerCase() === selectedCategoryName.toLowerCase()
+        if (!matchesBySlug && !matchesByName) {
+          return false
+        }
       }
       if (onlyAvailable && part.availability === 'AGOTADO') {
         return false
@@ -292,7 +484,56 @@ export function CatalogPage() {
     }
 
     return list
-  }, [baseMatchedParts, selectedCategory, onlyAvailable, sortBy])
+  }, [
+    activeParts,
+    selectedCategoryObj,
+    selectedCategoryName,
+    onlyAvailable,
+    sortBy,
+  ])
+
+  const totalPages = Math.max(1, Math.ceil(filteredParts.length / ITEMS_PER_PAGE))
+  const safePage = Math.min(currentPage, totalPages)
+  const paginatedParts = useMemo(() => {
+    const start = (safePage - 1) * ITEMS_PER_PAGE
+    return filteredParts.slice(start, start + ITEMS_PER_PAGE)
+  }, [filteredParts, safePage])
+
+  const handlePageChange = (nextPage: number) => {
+    const clamped = Math.max(1, Math.min(nextPage, totalPages))
+    setCurrentPage(clamped)
+    resultsTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+
+  const activeQueryLoading = isVehicleFilterActive
+    ? vehicleSearchQuery.isFetching
+    : isCodeSearchActive
+      ? codeSearchQuery.isFetching
+      : catalogProductsQuery.isLoading
+
+  const activeQueryError = isVehicleFilterActive
+    ? vehicleSearchQuery.error
+    : isCodeSearchActive
+      ? codeSearchQuery.error
+      : catalogProductsQuery.error
+
+  const handleRetryActiveQuery = () => {
+    if (isVehicleFilterActive) {
+      void vehicleSearchQuery.refetch()
+    } else if (isCodeSearchActive) {
+      void codeSearchQuery.refetch()
+    } else {
+      void catalogProductsQuery.refetch()
+    }
+  }
+
+  const emptyMessageText = isVehicleFilterActive
+    ? vehicleSearchResult?.emptyMessage?.text ??
+      'No encontramos repuestos compatibles para el vehículo seleccionado.'
+    : isCodeSearchActive
+      ? codeSearchQuery.data?.emptyMessage ??
+        'No encontramos repuestos que coincidan con tu búsqueda.'
+      : 'No hay repuestos disponibles en esta categoría en este momento.'
 
   return (
     <div className="w-full bg-brand-white text-brand-black">
@@ -401,7 +642,7 @@ export function CatalogPage() {
               </button>
             </div>
 
-            {/* Filtro rápido de vehículos guardados (UI-WEB-009) */}
+            {/* Filtro rápido de vehículos guardados en localStorage (UI-WEB-009) */}
             {savedVehicles.length > 0 ? (
               <div
                 aria-label="Mis vehículos guardados"
@@ -437,14 +678,19 @@ export function CatalogPage() {
                   </label>
                   <select
                     id="vehicle-brand"
-                    value={selectedBrand}
+                    value={selectedBrandId}
+                    disabled={brandsQuery.isLoading}
                     onChange={(e) => handleBrandChange(e.target.value)}
-                    className="w-full rounded-xl border border-brand-silver/50 bg-brand-white px-3.5 py-2.5 text-sm font-medium text-brand-black focus:border-brand-primary focus:outline-none"
+                    className="w-full rounded-xl border border-brand-silver/50 bg-brand-white px-3.5 py-2.5 text-sm font-medium text-brand-black focus:border-brand-primary focus:outline-none disabled:opacity-50"
                   >
-                    <option value="">Selecciona marca</option>
+                    <option value="">
+                      {brandsQuery.isLoading
+                        ? 'Cargando marcas...'
+                        : 'Selecciona marca'}
+                    </option>
                     {brands.map((brand) => (
-                      <option key={brand} value={brand}>
-                        {brand}
+                      <option key={brand.id} value={brand.id}>
+                        {brand.name}
                       </option>
                     ))}
                   </select>
@@ -459,15 +705,19 @@ export function CatalogPage() {
                   </label>
                   <select
                     id="vehicle-model"
-                    value={selectedModel}
-                    disabled={!selectedBrand}
+                    value={selectedModelId}
+                    disabled={!selectedBrandId || modelsQuery.isLoading}
                     onChange={(e) => handleModelChange(e.target.value)}
                     className="w-full rounded-xl border border-brand-silver/50 bg-brand-white px-3.5 py-2.5 text-sm font-medium text-brand-black focus:border-brand-primary focus:outline-none disabled:opacity-50"
                   >
-                    <option value="">Selecciona modelo</option>
+                    <option value="">
+                      {modelsQuery.isLoading
+                        ? 'Cargando modelos...'
+                        : 'Selecciona modelo'}
+                    </option>
                     {models.map((model) => (
-                      <option key={model} value={model}>
-                        {model}
+                      <option key={model.id} value={model.id}>
+                        {model.name}
                       </option>
                     ))}
                   </select>
@@ -483,13 +733,17 @@ export function CatalogPage() {
                   <select
                     id="vehicle-year"
                     value={selectedYear}
-                    disabled={!selectedModel}
+                    disabled={!selectedModelId || yearsQuery.isLoading}
                     onChange={(e) => handleYearChange(e.target.value)}
                     className="w-full rounded-xl border border-brand-silver/50 bg-brand-white px-3.5 py-2.5 text-sm font-medium text-brand-black focus:border-brand-primary focus:outline-none disabled:opacity-50"
                   >
-                    <option value="">Selecciona año</option>
+                    <option value="">
+                      {yearsQuery.isLoading
+                        ? 'Cargando años...'
+                        : 'Selecciona año'}
+                    </option>
                     {years.map((year) => (
-                      <option key={year} value={year}>
+                      <option key={year} value={String(year)}>
                         {year}
                       </option>
                     ))}
@@ -511,15 +765,73 @@ export function CatalogPage() {
                     className="inline-flex -skew-x-12 items-center justify-center rounded-md bg-brand-primary px-5 py-2.5 text-xs font-bold uppercase tracking-wider text-brand-white shadow-sm transition-colors hover:bg-brand-primary-hover disabled:cursor-not-allowed disabled:opacity-45"
                   >
                     <span className="inline-flex skew-x-12 items-center gap-1.5">
-                      <Search className="h-3.5 w-3.5" aria-hidden="true" />
+                      {vehicleSearchQuery.isFetching ? (
+                        <Loader2
+                          className="h-3.5 w-3.5 animate-spin"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <Search className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
                       Consultar repuestos compatibles
                     </span>
                   </button>
                 </div>
               </div>
 
-              {/* Selector obligatorio de variable técnica determinante (RN-01, UT-WEB-003) */}
-              {requiresDeterminantVariable && matchedVehicle ? (
+              {/* Variantes ya elegidas cuando se encadenan pasos (ej. Motorización -> Variable técnica) */}
+              {selectedCarLabel || selectedDeterminantLabel ? (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  {selectedCarLabel ? (
+                    <span
+                      className="inline-flex items-center gap-2 rounded-full px-3 py-1 font-semibold text-brand-primary"
+                      style={{
+                        backgroundColor: 'rgb(var(--brand-primary-rgb) / 0.1)',
+                      }}
+                    >
+                      Motorización: {selectedCarLabel}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedCarId('')
+                          setSelectedCarLabel('')
+                          setSelectedDeterminantValue('')
+                          setSelectedDeterminantLabel('')
+                          setAppliedVehicleFilter(null)
+                        }}
+                        className="font-bold underline"
+                      >
+                        Cambiar
+                      </button>
+                    </span>
+                  ) : null}
+                  {selectedDeterminantLabel ? (
+                    <span
+                      className="inline-flex items-center gap-2 rounded-full px-3 py-1 font-semibold text-brand-secondary"
+                      style={{
+                        backgroundColor:
+                          'rgb(var(--brand-secondary-rgb) / 0.1)',
+                      }}
+                    >
+                      {selectedDeterminantLabel}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedDeterminantValue('')
+                          setSelectedDeterminantLabel('')
+                          setAppliedVehicleFilter(null)
+                        }}
+                        className="font-bold underline"
+                      >
+                        Cambiar
+                      </button>
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {/* Selector obligatorio de variable técnica determinante (RN-01, VariantRequired) */}
+              {requiredVariant ? (
                 <div
                   role="alert"
                   className="rounded-2xl border border-brand-primary/35 p-4"
@@ -538,43 +850,35 @@ export function CatalogPage() {
                           Variable técnica determinante obligatoria
                         </p>
                         <p className="mt-0.5 text-xs text-brand-black/80">
-                          Este vehículo admite múltiples variantes. Selecciona{' '}
-                          <strong>
-                            {matchedVehicle.determinantVariableName ??
-                              'variante'}
-                          </strong>{' '}
-                          para confirmar compatibilidad exacta.
+                          {requiredVariant.kind === 'VEHICLE'
+                            ? 'Este modelo admite múltiples variantes. Selecciona '
+                            : 'Esta categoría requiere especificar '}
+                          <strong>{requiredVariant.variable}</strong> para
+                          confirmar compatibilidad exacta.
                         </p>
                       </div>
                     </div>
 
-                    <div className="w-full sm:w-56">
+                    <div className="w-full sm:w-64">
                       <label
                         htmlFor="determinant-variable"
                         className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-brand-black"
                       >
-                        {matchedVehicle.determinantVariableName ?? 'Variante'}{' '}
-                        *
+                        {requiredVariant.variable} *
                       </label>
                       <select
                         id="determinant-variable"
                         aria-required="true"
-                        value={selectedVariant}
-                        onChange={(e) => {
-                          setSelectedVariant(e.target.value)
-                          setAppliedVehicleFilter(null)
-                        }}
+                        value=""
+                        onChange={(e) => handleVariantSelection(e.target.value)}
                         className="w-full rounded-xl border border-brand-primary bg-brand-white px-3 py-2 text-sm font-semibold text-brand-black focus:outline-none"
                       >
                         <option value="">
-                          Selecciona{' '}
-                          {(
-                            matchedVehicle.determinantVariableName ?? 'variante'
-                          ).toLowerCase()}
+                          Selecciona {requiredVariant.variable.toLowerCase()}
                         </option>
-                        {matchedVehicle.variants.map((variant) => (
-                          <option key={variant} value={variant}>
-                            {variant}
+                        {requiredVariant.options.map((option) => (
+                          <option key={option.value} value={option.value}>
+                            {option.label}
                           </option>
                         ))}
                       </select>
@@ -597,7 +901,7 @@ export function CatalogPage() {
                   type="search"
                   value={codeInput}
                   onChange={(e) => setCodeInput(e.target.value)}
-                  placeholder="Ej. TY-PF-1601, 04465-02220, filtro de aceite..."
+                  placeholder="Ej. 04465-02220, GDB-3425, filtro de aceite..."
                   className="w-full rounded-xl border border-brand-silver/50 bg-brand-white px-4 py-2.5 text-sm text-brand-black placeholder:text-brand-silver focus:border-brand-primary focus:outline-none"
                 />
               </div>
@@ -607,7 +911,14 @@ export function CatalogPage() {
                   className="inline-flex -skew-x-12 items-center justify-center rounded-md bg-brand-primary px-6 py-2.5 text-xs font-bold uppercase tracking-wider text-brand-white shadow-sm hover:bg-brand-primary-hover"
                 >
                   <span className="inline-flex skew-x-12 items-center gap-1.5">
-                    <Search className="h-3.5 w-3.5" aria-hidden="true" />
+                    {codeSearchQuery.isFetching ? (
+                      <Loader2
+                        className="h-3.5 w-3.5 animate-spin"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <Search className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
                     Buscar
                   </span>
                 </button>
@@ -624,81 +935,42 @@ export function CatalogPage() {
         </section>
       </div>
 
-      {/* 3. Contenido principal: promociones compactas, categorías y grilla moderna */}
-      <div className="mx-auto w-full max-w-7xl space-y-7 px-4 pb-28 pt-9 sm:pb-40">
-        {/* Tira minimalista de promociones vigentes (IT-SC-003) */}
-        {activePromotions.length > 0 ? (
-          <section
-            aria-label="Promociones vigentes"
-            className="flex flex-col justify-between gap-3 rounded-2xl border border-brand-silver/30 px-4 py-3 sm:flex-row sm:items-center"
-            style={{
-              backgroundColor: 'rgb(var(--brand-silver-rgb) / 0.12)',
-            }}
-          >
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-brand-primary">
-                <Tag className="h-3.5 w-3.5" aria-hidden="true" />
-                Promociones vigentes ({activePromotions.length}):
-              </span>
-              {activePromotions.map((promo) => (
-                <button
-                  key={promo.publicId}
-                  type="button"
-                  onClick={() => setSelectedCategory(promo.category)}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-brand-silver/40 bg-brand-white px-3 py-1 text-xs font-medium text-brand-black transition-colors hover:border-brand-primary"
-                >
-                  <strong className="text-brand-primary">
-                    -{promo.promotionDiscountPercent}%
-                  </strong>
-                  <span>{promo.name}</span>
-                  <span className="text-brand-silver">({promo.code})</span>
-                </button>
-              ))}
-            </div>
-
-            <div className="flex shrink-0 flex-wrap items-center gap-3 text-xs">
-              <span className="inline-flex items-center gap-1 text-brand-black/70">
-                <Phone className="h-3.5 w-3.5" aria-hidden="true" />
-                {BUSINESS_CONTACT.phoneDisplay}
-              </span>
-              <a
-                href={buildWhatsAppUrl(
-                  'Hola Karsys, quiero consultar sobre las promociones vigentes en el catálogo.',
-                )}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="font-bold text-brand-secondary hover:underline"
-              >
-                Consultar por WhatsApp
-              </a>
-            </div>
-          </section>
-        ) : null}
-
+      {/* 3. Contenido principal: categorías dinámicas desde Catalog + grilla de resultados */}
+      <div
+        ref={resultsTopRef}
+        className="mx-auto w-full max-w-7xl scroll-mt-24 space-y-7 px-4 pb-28 pt-9 sm:pb-40"
+      >
         {/* Barra minimalista de una sola línea: pestañas de categoría + orden */}
         <div
           aria-label="Filtros de categoría y orden"
           className="flex flex-col justify-between gap-4 border-b border-brand-silver/30 pb-0 lg:flex-row lg:items-end"
         >
           <div className="-mb-px flex flex-wrap items-center gap-5">
-            {CATEGORIES.map((category) => {
-              const count = categoryCounts[category] ?? 0
-              const isSelected = selectedCategory === category
+            <button
+              type="button"
+              onClick={() => setSelectedCategory('Todas')}
+              className={`inline-flex items-baseline gap-1.5 border-b-2 pb-3 text-sm font-bold transition-colors ${
+                selectedCategoryName === 'Todas'
+                  ? 'border-brand-primary text-brand-primary'
+                  : 'border-transparent text-brand-black/65 hover:text-brand-black'
+              }`}
+            >
+              <span>Todas</span>
+            </button>
+            {categories.map((category) => {
+              const isSelected = selectedCategoryName === category.name
               return (
                 <button
-                  key={category}
+                  key={category.id}
                   type="button"
-                  onClick={() => setSelectedCategory(category)}
+                  onClick={() => setSelectedCategory(category.name)}
                   className={`inline-flex items-baseline gap-1.5 border-b-2 pb-3 text-sm font-bold transition-colors ${
                     isSelected
                       ? 'border-brand-primary text-brand-primary'
                       : 'border-transparent text-brand-black/65 hover:text-brand-black'
                   }`}
                 >
-                  <span>{category}</span>
-                  <span className="text-[11px] font-medium text-brand-silver">
-                    {count}
-                  </span>
+                  <span>{category.name}</span>
                 </button>
               )
             })}
@@ -708,7 +980,10 @@ export function CatalogPage() {
             <button
               type="button"
               aria-pressed={onlyAvailable}
-              onClick={() => setOnlyAvailable((prev) => !prev)}
+              onClick={() => {
+                setOnlyAvailable((prev) => !prev)
+                setCurrentPage(1)
+              }}
               className={`rounded-full px-3 py-1.5 text-xs font-semibold transition-colors ${
                 onlyAvailable
                   ? 'bg-brand-secondary text-brand-white'
@@ -718,7 +993,13 @@ export function CatalogPage() {
               Solo disponibles
             </button>
 
-            <CatalogSortDropdown value={sortBy} onChange={setSortBy} />
+            <CatalogSortDropdown
+              value={sortBy}
+              onChange={(next) => {
+                setSortBy(next)
+                setCurrentPage(1)
+              }}
+            />
           </div>
         </div>
 
@@ -744,24 +1025,61 @@ export function CatalogPage() {
           </div>
         ) : null}
 
-        {/* Si falta elegir variante determinante en vehículo seleccionado, no confirmar candidatos */}
-        {activeTab === 'vehicle' &&
-        requiresDeterminantVariable &&
-        !appliedVehicleFilter ? (
+        {isCodeSearchActive ? (
+          <div
+            className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-brand-secondary/30 px-4 py-3 text-xs text-brand-secondary"
+            style={{
+              backgroundColor: 'rgb(var(--brand-secondary-rgb) / 0.08)',
+            }}
+          >
+            <span>
+              Resultados para: <strong>{appliedCodeQuery}</strong>
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setCodeInput('')
+                setAppliedCodeQuery('')
+              }}
+              className="font-bold underline"
+            >
+              Ver todo el catálogo
+            </button>
+          </div>
+        ) : null}
+
+        {/* Estado homologado de error de red o GraphQL (PL-04) */}
+        {activeQueryError ? (
+          <ErrorBanner
+            error={activeQueryError}
+            variant="card"
+            onRetry={handleRetryActiveQuery}
+          />
+        ) : activeTab === 'vehicle' &&
+          requiredVariant !== null &&
+          !appliedVehicleFilter ? (
           <div className="rounded-3xl border border-dashed border-brand-silver/60 p-10 text-center">
             <p className="text-sm font-semibold text-brand-black">
-              Selecciona{' '}
-              {(
-                matchedVehicle?.determinantVariableName ?? 'la variante técnica'
-              ).toLowerCase()}{' '}
-              y pulsa «Consultar repuestos compatibles» para ver resultados
-              confirmados.
+              Selecciona {requiredVariant.variable.toLowerCase()} y pulsa
+              «Consultar repuestos compatibles» para ver resultados confirmados.
             </p>
+          </div>
+        ) : activeQueryLoading ? (
+          <div
+            aria-label="Cargando repuestos del catálogo"
+            className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3"
+          >
+            {Array.from({ length: 6 }).map((_, index) => (
+              <div
+                key={index}
+                className="h-80 animate-pulse rounded-3xl border border-brand-silver/30 bg-brand-silver/15"
+              />
+            ))}
           </div>
         ) : filteredParts.length === 0 ? (
           <div className="rounded-3xl border border-dashed border-brand-silver/60 p-10 text-center">
             <p className="text-sm font-semibold text-brand-black">
-              No encontramos repuestos que coincidan con tu búsqueda.
+              {emptyMessageText}
             </p>
             <p className="mt-1 text-xs text-brand-silver">
               Verifica el código ingresado o intenta consultando al Asistente
@@ -769,18 +1087,77 @@ export function CatalogPage() {
             </p>
           </div>
         ) : (
-          <section
-            aria-label="Resultados del catálogo"
-            className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3"
-          >
-            {filteredParts.map((part) => (
-              <PartCard
-                key={part.publicId}
-                part={part}
-                onAddToCart={(selected) => addToCart(selected, 1)}
-              />
-            ))}
-          </section>
+          <div className="space-y-8">
+            <section
+              aria-label="Resultados del catálogo"
+              className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3"
+            >
+              {paginatedParts.map((part) => (
+                <PartCard
+                  key={part.publicId}
+                  part={part}
+                  onAddToCart={(selected) => addToCart(selected, 1)}
+                />
+              ))}
+            </section>
+
+            {totalPages > 1 ? (
+              <nav
+                aria-label="Paginación del catálogo"
+                className="flex items-center justify-center border-t border-brand-silver/25 pt-7"
+              >
+                <div className="flex flex-wrap items-center justify-center gap-2.5 px-2">
+                  <button
+                    type="button"
+                    disabled={safePage === 1}
+                    onClick={() => handlePageChange(safePage - 1)}
+                    className="inline-flex -skew-x-12 items-center justify-center rounded-md border border-brand-silver/50 bg-brand-white px-4 py-2 text-[11px] font-bold uppercase tracking-wider text-brand-black shadow-sm transition-colors hover:border-brand-primary hover:text-brand-primary disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <span className="inline-flex skew-x-12 items-center gap-1">
+                      <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                      Anterior
+                    </span>
+                  </button>
+
+                  {Array.from({ length: totalPages }, (_, index) => index + 1).map(
+                    (pageNumber) => {
+                      const isCurrent = pageNumber === safePage
+                      return (
+                        <button
+                          key={pageNumber}
+                          type="button"
+                          aria-current={isCurrent ? 'page' : undefined}
+                          onClick={() => handlePageChange(pageNumber)}
+                          className={`inline-flex h-9 min-w-[38px] -skew-x-12 items-center justify-center rounded-md px-3 text-xs font-bold shadow-sm transition-colors ${
+                            isCurrent
+                              ? 'bg-brand-primary text-brand-white'
+                              : 'border border-brand-silver/50 bg-brand-white text-brand-black hover:border-brand-primary hover:text-brand-primary'
+                          }`}
+                        >
+                          <span className="skew-x-12">{pageNumber}</span>
+                        </button>
+                      )
+                    },
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={safePage === totalPages}
+                    onClick={() => handlePageChange(safePage + 1)}
+                    className="inline-flex -skew-x-12 items-center justify-center rounded-md border border-brand-silver/50 bg-brand-white px-4 py-2 text-[11px] font-bold uppercase tracking-wider text-brand-black shadow-sm transition-colors hover:border-brand-primary hover:text-brand-primary disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <span className="inline-flex skew-x-12 items-center gap-1">
+                      Siguiente
+                      <ChevronRight
+                        className="h-3.5 w-3.5"
+                        aria-hidden="true"
+                      />
+                    </span>
+                  </button>
+                </div>
+              </nav>
+            ) : null}
+          </div>
         )}
       </div>
     </div>

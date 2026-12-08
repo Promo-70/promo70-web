@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import { describe, expect, test } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { AppRoutes } from '../../App'
 import { MOCK_CATALOG_PARTS } from '../../shared/data/mock-catalog'
 import type { ClientSession } from '../../shared/types/domain'
@@ -15,6 +15,89 @@ const DEMO_SESSION: ClientSession = {
   role: 'CLIENTE',
   hasCreditAccount: true,
   contactPermission: false,
+}
+
+function createJsonResponse(data: unknown): Response {
+  return new Response(JSON.stringify({ data }), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+
+function setupPartDetailFetchMock() {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+    const body = JSON.parse(String(init?.body ?? '{}')) as {
+      query?: string
+      variables?: Record<string, unknown>
+    }
+    const query = body.query ?? ''
+    const vars = body.variables ?? {}
+
+    if (query.includes('searchByCode')) {
+      const code = String(vars.code ?? '').toUpperCase()
+      if (code === 'TY-PF-1601') {
+        return createJsonResponse({
+          searchByCode: {
+            total: 1,
+            emptyMessage: null,
+            items: [
+              {
+                id: '019378b0-0001-7000-8000-000000000101',
+                oemCode: 'TY-PF-1601',
+                name: 'Juego de pastillas de freno delanteras cerámicas',
+                manufacturerBrand: 'Akebono',
+                description: 'Pastillas cerámicas de bajo polvo.',
+                category: { name: 'Frenos', slug: 'frenos/pastillas' },
+                alternateCodes: ['04465-02220'],
+                technicalSpecs: { disco: '255 mm' },
+                availability: 'AVAILABLE',
+                price: {
+                  usd: '28.50',
+                  ves: '26463.54',
+                  rateDate: '2026-11-30T12:00:00Z',
+                  quoteRequired: false,
+                },
+                equivalents: [],
+              },
+            ],
+          },
+        })
+      }
+
+      if (code === 'TY-BO-2004') {
+        return createJsonResponse({
+          searchByCode: {
+            total: 1,
+            emptyMessage: null,
+            items: [
+              {
+                id: '019378b0-0004-7000-8000-000000000104',
+                oemCode: 'TY-BO-2004',
+                name: 'Bobina de encendido independiente',
+                manufacturerBrand: 'Denso',
+                description: 'Bobina para Corolla 2.0L.',
+                category: { name: 'Encendido', slug: 'motor/encendido' },
+                alternateCodes: [],
+                technicalSpecs: null,
+                availability: 'AVAILABLE',
+                price: {
+                  usd: null,
+                  ves: null,
+                  rateDate: null,
+                  quoteRequired: true,
+                },
+                equivalents: [],
+              },
+            ],
+          },
+        })
+      }
+    }
+
+    return createJsonResponse({
+      searchByCode: { total: 0, emptyMessage: null, items: [] },
+    })
+  })
 }
 
 function renderAppAt(
@@ -39,11 +122,19 @@ function renderAppAt(
 }
 
 describe('Flujos de ficha, cotización desde carrito y repuesto sin precio', () => {
-  test('Recorrido 1: ficha con precio muestra solo Agregar al carrito (sin formulario de cotización) y pedido directo reconfirma cambios de tasa', () => {
+  beforeEach(() => {
+    setupPartDetailFetchMock()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  test('Recorrido 1: ficha con precio muestra solo Agregar al carrito (sin formulario de cotización) y pedido directo reconfirma cambios de tasa', async () => {
     const first = renderAppAt('/catalogo/TY-PF-1601')
 
     expect(
-      screen.getByRole('heading', {
+      await screen.findByRole('heading', {
         name: /juego de pastillas de freno delanteras cerámicas/i,
       }),
     ).toBeInTheDocument()
@@ -128,12 +219,12 @@ describe('Flujos de ficha, cotización desde carrito y repuesto sin precio', () 
     ).toBeInTheDocument()
   })
 
-  test('Recorrido 3: bobina sin precio muestra Precio por confirmar y registra Solicitud recibida · pendiente de precio', () => {
+  test('Recorrido 3: bobina sin precio muestra Precio por confirmar y registra Solicitud recibida · pendiente de precio', async () => {
     renderAppAt('/catalogo/TY-BO-2004?cotizar=1')
 
-    expect(screen.getAllByText(/precio por confirmar/i).length).toBeGreaterThan(
-      0,
-    )
+    expect(
+      (await screen.findAllByText(/precio por confirmar/i)).length,
+    ).toBeGreaterThan(0)
     expect(
       screen.getByRole('form', {
         name: /formulario de solicitud de cotización/i,
@@ -145,6 +236,9 @@ describe('Flujos de ficha, cotización desde carrito y repuesto sin precio', () 
     })
     fireEvent.change(screen.getByLabelText(/teléfono \/ whatsapp/i), {
       target: { value: '0414-5550199' },
+    })
+    fireEvent.change(screen.getByLabelText(/vehículo y año/i), {
+      target: { value: 'Toyota Corolla 2015 2.0L' },
     })
     fireEvent.click(
       screen.getByRole('button', { name: /generar solicitud de cotización/i }),

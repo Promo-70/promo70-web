@@ -1,12 +1,12 @@
+import { useQuery } from '@tanstack/react-query'
 import {
-  AlertCircle,
   ArrowRight,
   BookOpen,
-  Car,
   Check,
   CheckCircle2,
   ChevronRight,
   FileText,
+  Loader2,
   MessageCircle,
   Minus,
   Plus,
@@ -20,34 +20,23 @@ import {
 } from 'lucide-react'
 import { useMemo, useState, type FormEvent } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
-import promoBrakesImg from '../../assets/promo-brakes.jpg'
-import promoClutchImg from '../../assets/promo-clutch.jpg'
-import promoElectricalImg from '../../assets/promo-electrical.jpg'
-import promoEngineImg from '../../assets/promo-engine.jpg'
-import promoSuspensionImg from '../../assets/promo-suspension.jpg'
+import {
+  mapGqlAvailability,
+  mapPublicProductToCatalogPart,
+  searchPartsByCode,
+  type ApiCatalogPart,
+} from '../../shared/api/stock-api'
 import { AvailabilityBadge } from '../../shared/components/availability-badge'
 import { CurrencyAmount } from '../../shared/components/currency-amount'
+import { ErrorBanner, FieldError } from '../../shared/components/error-banner'
 import {
   CURRENT_BCV_RATE,
   buildWhatsAppUrl,
 } from '../../shared/data/mock-business'
-import {
-  MOCK_CATALOG_PARTS,
-  MOCK_VEHICLES,
-  isPromotionActive,
-  normalizeCode,
-} from '../../shared/data/mock-catalog'
+import { isPromotionActive, normalizeCode } from '../../shared/data/mock-catalog'
 import { formatVes } from '../../shared/utils/formatters'
+import { resolvePartImage } from '../../shared/utils/part-image'
 import { useClientSession } from '../context/use-client-session'
-
-const CATEGORY_IMAGES: Record<string, string> = {
-  Frenos: promoBrakesImg,
-  Filtración: promoEngineImg,
-  Motor: promoEngineImg,
-  Encendido: promoSuspensionImg,
-  Suspensión: promoSuspensionImg,
-  Transmisión: promoClutchImg,
-}
 
 interface QuoteFormErrors {
   customerName?: string
@@ -76,60 +65,86 @@ export function PartDetailPage() {
   const [searchParams] = useSearchParams()
   const { session, addToCart } = useClientSession()
 
-  const part = useMemo(
-    () =>
-      MOCK_CATALOG_PARTS.find(
-        (item) => normalizeCode(item.code) === normalizeCode(code),
-      ),
-    [code],
-  )
+  const decodedCode = decodeURIComponent(code).trim()
 
-  const compatibleList = useMemo(() => {
-    if (!part) return []
-    return part.compatibleVehicles
-      .map((compat) => {
-        const vehicle = MOCK_VEHICLES.find((v) => v.id === compat.vehicleId)
-        if (!vehicle) return null
-        return {
-          id: `${compat.vehicleId}-${compat.variant ?? 'base'}`,
-          label: `${vehicle.brand} ${vehicle.model} ${vehicle.year}`,
-          variant: compat.variant,
-        }
-      })
-      .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+  const partQuery = useQuery({
+    queryKey: ['stock', 'partDetail', decodedCode],
+    queryFn: async ({ signal }): Promise<ApiCatalogPart | null> => {
+      const result = await searchPartsByCode(decodedCode, signal)
+      if (result.items.length === 0) {
+        return null
+      }
+      const normalizedTarget = normalizeCode(decodedCode)
+      const exact =
+        result.items.find(
+          (item) => normalizeCode(item.oemCode) === normalizedTarget,
+        ) ?? result.items[0]
+      return mapPublicProductToCatalogPart(exact)
+    },
+    enabled: decodedCode.length > 0,
+  })
+
+  const part = partQuery.data ?? null
+
+  const technicalSpecEntries = useMemo(() => {
+    if (!part?.technicalSpecs || typeof part.technicalSpecs !== 'object') {
+      return []
+    }
+    return Object.entries(part.technicalSpecs).filter(
+      ([, value]) => value !== null && value !== undefined && String(value).trim().length > 0,
+    )
   }, [part])
 
-  const relatedParts = useMemo(() => {
-    if (!part) return []
-    const sameCategory = MOCK_CATALOG_PARTS.filter(
-      (item) =>
-        item.publicId !== part.publicId && item.category === part.category,
-    )
-    const others = MOCK_CATALOG_PARTS.filter(
-      (item) =>
-        item.publicId !== part.publicId && item.category !== part.category,
-    )
-    return [...sameCategory, ...others].slice(0, 3)
-  }, [part])
-
-  const defaultVehicleText = compatibleList[0]
-    ? `${compatibleList[0].label}${compatibleList[0].variant ? ` · ${compatibleList[0].variant}` : ''}`
-    : ''
+  const equivalentParts = useMemo(() => part?.equivalents ?? [], [part])
 
   const [quantity, setQuantity] = useState(1)
   const [justAdded, setJustAdded] = useState(false)
-  const [showQuoteForm, setShowQuoteForm] = useState(
-    () => part?.priceUsd === null && searchParams.get('cotizar') === '1',
-  )
+  const [quoteFormToggled, setQuoteFormToggled] = useState<boolean | null>(null)
+  const showQuoteForm =
+    quoteFormToggled ??
+    (part?.priceUsd === null && searchParams.get('cotizar') === '1')
 
   const [customerName, setCustomerName] = useState(session?.fullName ?? '')
   const [email, setEmail] = useState(session?.email ?? '')
   const [phone, setPhone] = useState('')
-  const [vehicleNote, setVehicleNote] = useState(defaultVehicleText)
+  const [vehicleNote, setVehicleNote] = useState('')
   const [notes, setNotes] = useState('')
   const [quoteErrors, setQuoteErrors] = useState<QuoteFormErrors>({})
   const [submittedQuote, setSubmittedQuote] =
     useState<SubmittedQuoteRequest | null>(null)
+
+  if (partQuery.isLoading) {
+    return (
+      <div className="mx-auto flex min-h-[60vh] max-w-3xl flex-col items-center justify-center gap-3 px-4 py-16 text-center">
+        <Loader2
+          className="h-8 w-8 animate-spin text-brand-primary"
+          aria-hidden="true"
+        />
+        <p className="text-sm font-semibold text-brand-black">
+          Cargando ficha técnica del repuesto...
+        </p>
+      </div>
+    )
+  }
+
+  if (partQuery.error) {
+    return (
+      <div className="mx-auto flex min-h-[60vh] max-w-2xl flex-col items-center justify-center gap-5 px-4 py-16">
+        <ErrorBanner
+          error={partQuery.error}
+          variant="card"
+          className="w-full"
+          onRetry={() => void partQuery.refetch()}
+        />
+        <Link
+          to="/catalogo"
+          className="inline-flex items-center justify-center rounded-md border border-brand-silver/50 px-5 py-2.5 text-xs font-bold uppercase tracking-wider text-brand-black hover:border-brand-primary hover:text-brand-primary"
+        >
+          Volver al catálogo
+        </Link>
+      </div>
+    )
+  }
 
   if (!part) {
     return (
@@ -153,7 +168,7 @@ export function PartDetailPage() {
     )
   }
 
-  const categoryImage = CATEGORY_IMAGES[part.category] ?? promoElectricalImg
+  const categoryImage = resolvePartImage(part)
   const promoActive = isPromotionActive(part)
   const canAddToCart = part.priceUsd !== null && part.availability !== 'AGOTADO'
 
@@ -351,53 +366,33 @@ export function PartDetailPage() {
             <div className="border-y border-brand-silver/25 py-5">
               <CurrencyAmount
                 priceUsd={part.priceUsd}
-                exchangeRate={CURRENT_BCV_RATE}
+                priceVes={part.priceVes}
+                exchangeRate={
+                  part.rateDate
+                    ? { ...CURRENT_BCV_RATE, effectiveDate: part.rateDate }
+                    : CURRENT_BCV_RATE
+                }
                 showRateDate
                 size="lg"
                 nullPriceLabel="Precio por confirmar"
               />
             </div>
 
-            {/* Chips de compatibilidad y variable determinante (RN-01) */}
-            {(part.determinantVariableName && part.determinantVariableValue) ||
-            compatibleList.length > 0 ? (
+            {/* Chips de variable determinante (RN-01) */}
+            {part.determinantVariableName && part.determinantVariableValue ? (
               <div className="space-y-3">
-                {part.determinantVariableName &&
-                part.determinantVariableValue ? (
-                  <div className="flex items-center justify-between gap-3 rounded-2xl bg-brand-primary/5 px-4 py-3 text-xs">
-                    <span className="inline-flex items-center gap-2 font-bold uppercase tracking-wider text-brand-primary">
-                      <SlidersHorizontal
-                        className="h-3.5 w-3.5"
-                        aria-hidden="true"
-                      />
-                      {part.determinantVariableName}
-                    </span>
-                    <span className="rounded-full bg-brand-primary px-3 py-0.5 font-bold text-brand-white">
-                      {part.determinantVariableValue}
-                    </span>
-                  </div>
-                ) : null}
-
-                {compatibleList.length > 0 ? (
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <span className="inline-flex items-center gap-1.5 font-semibold text-brand-black/70">
-                      <Car
-                        className="h-3.5 w-3.5 text-brand-secondary"
-                        aria-hidden="true"
-                      />
-                      Compatible con:
-                    </span>
-                    {compatibleList.map((veh) => (
-                      <span
-                        key={veh.id}
-                        className="rounded-full bg-brand-silver/15 px-3 py-1 font-semibold text-brand-black"
-                      >
-                        {veh.label}
-                        {veh.variant ? ` · ${veh.variant}` : ''}
-                      </span>
-                    ))}
-                  </div>
-                ) : null}
+                <div className="flex items-center justify-between gap-3 rounded-2xl bg-brand-primary/5 px-4 py-3 text-xs">
+                  <span className="inline-flex items-center gap-2 font-bold uppercase tracking-wider text-brand-primary">
+                    <SlidersHorizontal
+                      className="h-3.5 w-3.5"
+                      aria-hidden="true"
+                    />
+                    {part.determinantVariableName}
+                  </span>
+                  <span className="rounded-full bg-brand-primary px-3 py-0.5 font-bold text-brand-white">
+                    {part.determinantVariableValue}
+                  </span>
+                </div>
               </div>
             ) : null}
 
@@ -477,7 +472,7 @@ export function PartDetailPage() {
                   <button
                     type="button"
                     onClick={() => {
-                      setShowQuoteForm(true)
+                      setQuoteFormToggled(true)
                       setSubmittedQuote(null)
                     }}
                     className="inline-flex w-full -skew-x-12 items-center justify-center rounded-md border border-brand-secondary bg-brand-secondary px-6 py-3.5 text-xs font-bold uppercase tracking-[0.14em] text-brand-white shadow-sm transition-opacity hover:opacity-90"
@@ -614,7 +609,7 @@ export function PartDetailPage() {
                   <button
                     type="button"
                     aria-label="Cerrar formulario de cotización"
-                    onClick={() => setShowQuoteForm(false)}
+                    onClick={() => setQuoteFormToggled(false)}
                     className="rounded-full p-1.5 text-brand-silver transition-colors hover:bg-brand-silver/15 hover:text-brand-black"
                   >
                     <X className="h-4 w-4" aria-hidden="true" />
@@ -637,18 +632,7 @@ export function PartDetailPage() {
                       placeholder="Ej. Alondra León"
                       className="w-full rounded-2xl border border-brand-silver/40 bg-brand-silver/5 px-4 py-2.5 text-sm text-brand-black focus:border-brand-primary focus:bg-brand-white focus:outline-none"
                     />
-                    {quoteErrors.customerName ? (
-                      <p
-                        role="alert"
-                        className="mt-1 flex items-center gap-1 text-xs font-medium text-brand-primary"
-                      >
-                        <AlertCircle
-                          className="h-3.5 w-3.5 shrink-0"
-                          aria-hidden="true"
-                        />
-                        {quoteErrors.customerName}
-                      </p>
-                    ) : null}
+                    <FieldError message={quoteErrors.customerName} />
                   </div>
 
                   <div>
@@ -666,18 +650,7 @@ export function PartDetailPage() {
                       placeholder="Ej. 0414-5550199"
                       className="w-full rounded-2xl border border-brand-silver/40 bg-brand-silver/5 px-4 py-2.5 text-sm text-brand-black focus:border-brand-primary focus:bg-brand-white focus:outline-none"
                     />
-                    {quoteErrors.phone ? (
-                      <p
-                        role="alert"
-                        className="mt-1 flex items-center gap-1 text-xs font-medium text-brand-primary"
-                      >
-                        <AlertCircle
-                          className="h-3.5 w-3.5 shrink-0"
-                          aria-hidden="true"
-                        />
-                        {quoteErrors.phone}
-                      </p>
-                    ) : null}
+                    <FieldError message={quoteErrors.phone} />
                   </div>
 
                   <div>
@@ -695,18 +668,7 @@ export function PartDetailPage() {
                       placeholder="Ej. Toyota Corolla 2015 1.6L"
                       className="w-full rounded-2xl border border-brand-silver/40 bg-brand-silver/5 px-4 py-2.5 text-sm text-brand-black focus:border-brand-primary focus:bg-brand-white focus:outline-none"
                     />
-                    {quoteErrors.vehicleNote ? (
-                      <p
-                        role="alert"
-                        className="mt-1 flex items-center gap-1 text-xs font-medium text-brand-primary"
-                      >
-                        <AlertCircle
-                          className="h-3.5 w-3.5 shrink-0"
-                          aria-hidden="true"
-                        />
-                        {quoteErrors.vehicleNote}
-                      </p>
-                    ) : null}
+                    <FieldError message={quoteErrors.vehicleNote} />
                   </div>
 
                   <div>
@@ -811,6 +773,16 @@ export function PartDetailPage() {
                     </dd>
                   </div>
                 ) : null}
+                {technicalSpecEntries.map(([specKey, specValue]) => (
+                  <div key={specKey} className="flex justify-between gap-2 py-2.5">
+                    <dt className="capitalize text-brand-black/60">
+                      {specKey.replace(/_/g, ' ')}
+                    </dt>
+                    <dd className="font-semibold text-brand-black">
+                      {String(specValue)}
+                    </dd>
+                  </div>
+                ))}
               </dl>
             </div>
 
@@ -859,15 +831,15 @@ export function PartDetailPage() {
           </div>
         </section>
 
-        {/* 5. Repuestos relacionados (toque real de e-commerce) */}
-        {relatedParts.length > 0 ? (
+        {/* 5. Repuestos equivalentes autorizados desde Stock API */}
+        {equivalentParts.length > 0 ? (
           <section
-            aria-label="Otros repuestos recomendados"
+            aria-label="Equivalentes autorizados"
             className="mt-14 border-t border-brand-silver/25 pt-10"
           >
             <div className="mb-6 flex items-center justify-between gap-3">
               <h2 className="text-lg font-bold tracking-tight text-brand-black sm:text-xl">
-                También te puede interesar
+                Equivalentes autorizados
               </h2>
               <Link
                 to="/catalogo"
@@ -879,40 +851,41 @@ export function PartDetailPage() {
             </div>
 
             <div className="grid grid-cols-1 gap-5 sm:grid-cols-3">
-              {relatedParts.map((rel) => {
-                const relImage =
-                  CATEGORY_IMAGES[rel.category] ?? promoElectricalImg
+              {equivalentParts.map((eq) => {
+                const eqQuoteRequired =
+                  eq.price.quoteRequired || eq.price.usd === null
                 return (
                   <Link
-                    key={rel.publicId}
-                    to={`/catalogo/${encodeURIComponent(rel.code)}`}
-                    className="group overflow-hidden rounded-3xl border border-brand-silver/30 bg-brand-white shadow-sm transition-all hover:-translate-y-0.5 hover:border-brand-primary/45 hover:shadow-lg"
+                    key={eq.id}
+                    to={`/catalogo/${encodeURIComponent(eq.oemCode)}`}
+                    className="group overflow-hidden rounded-3xl border border-brand-silver/30 bg-brand-white p-4 shadow-sm transition-all hover:-translate-y-0.5 hover:border-brand-primary/45 hover:shadow-lg"
                   >
-                    <div className="relative aspect-[16/10] w-full overflow-hidden bg-brand-black">
-                      <img
-                        src={relImage}
-                        alt={rel.name}
-                        className="h-full w-full object-cover object-center transition-transform duration-500 group-hover:scale-105"
-                      />
-                      <span className="absolute left-3 top-3 rounded-full bg-brand-black/75 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-brand-white">
-                        {rel.category}
-                      </span>
-                    </div>
-                    <div className="space-y-1.5 p-4">
+                    <div className="flex items-center justify-between gap-2">
                       <p className="text-[11px] font-bold uppercase tracking-wider text-brand-secondary">
-                        {rel.brand} · {rel.code}
+                        {eq.manufacturerBrand} · {eq.oemCode}
                       </p>
-                      <h3 className="line-clamp-2 text-sm font-bold text-brand-black group-hover:text-brand-primary">
-                        {rel.name}
-                      </h3>
-                      <div className="pt-1">
-                        <CurrencyAmount
-                          priceUsd={rel.priceUsd}
-                          exchangeRate={CURRENT_BCV_RATE}
-                          size="sm"
-                          nullPriceLabel="Precio por confirmar"
-                        />
-                      </div>
+                      <AvailabilityBadge
+                        status={mapGqlAvailability(eq.availability)}
+                      />
+                    </div>
+                    <h3 className="mt-2 line-clamp-2 text-sm font-bold text-brand-black group-hover:text-brand-primary">
+                      {eq.name}
+                    </h3>
+                    <div className="mt-3 pt-2">
+                      <CurrencyAmount
+                        priceUsd={eqQuoteRequired ? null : eq.price.usd}
+                        priceVes={eqQuoteRequired ? null : eq.price.ves}
+                        exchangeRate={
+                          eq.price.rateDate
+                            ? {
+                                ...CURRENT_BCV_RATE,
+                                effectiveDate: eq.price.rateDate,
+                              }
+                            : CURRENT_BCV_RATE
+                        }
+                        size="sm"
+                        nullPriceLabel="Precio por confirmar"
+                      />
                     </div>
                   </Link>
                 )

@@ -8,6 +8,7 @@ import {
 
 interface CurrencyAmountProps {
   priceUsd: DecimalString | null
+  priceVes?: DecimalString | null
   exchangeRate: ExchangeRate
   showRateDate?: boolean
   size?: 'sm' | 'md' | 'lg'
@@ -22,6 +23,7 @@ interface CurrencyAmountProps {
  */
 export function CurrencyAmount({
   priceUsd,
+  priceVes,
   exchangeRate,
   showRateDate = false,
   size = 'md',
@@ -35,7 +37,8 @@ export function CurrencyAmount({
     )
   }
 
-  const vesAmount = convertUsdToVes(priceUsd, exchangeRate.rateVesPerUsd)
+  const vesAmount =
+    priceVes ?? convertUsdToVes(priceUsd, exchangeRate.rateVesPerUsd)
 
   const usdClass =
     size === 'lg'

@@ -9,31 +9,16 @@ import {
 } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import promoBrakesImg from '../../assets/promo-brakes.jpg'
-import promoClutchImg from '../../assets/promo-clutch.jpg'
-import promoElectricalImg from '../../assets/promo-electrical.jpg'
-import promoEngineImg from '../../assets/promo-engine.jpg'
-import promoSuspensionImg from '../../assets/promo-suspension.jpg'
+import type { ApiCatalogPart } from '../../shared/api/stock-api'
 import { AvailabilityBadge } from '../../shared/components/availability-badge'
 import { CurrencyAmount } from '../../shared/components/currency-amount'
 import { CURRENT_BCV_RATE } from '../../shared/data/mock-business'
-import {
-  isPromotionActive,
-  type CatalogPart,
-} from '../../shared/data/mock-catalog'
+import { isPromotionActive } from '../../shared/data/mock-catalog'
+import { resolvePartImage } from '../../shared/utils/part-image'
 
 interface PartCardProps {
-  part: CatalogPart
-  onAddToCart: (part: CatalogPart) => void
-}
-
-const CATEGORY_IMAGES: Record<string, string> = {
-  Frenos: promoBrakesImg,
-  Filtración: promoEngineImg,
-  Motor: promoEngineImg,
-  Encendido: promoSuspensionImg,
-  Suspensión: promoSuspensionImg,
-  Transmisión: promoClutchImg,
+  part: ApiCatalogPart
+  onAddToCart: (part: ApiCatalogPart) => void
 }
 
 /**
@@ -45,7 +30,7 @@ export function PartCard({ part, onAddToCart }: PartCardProps) {
   const [showDetails, setShowDetails] = useState(false)
   const promoActive = isPromotionActive(part)
   const canAddToCart = part.priceUsd !== null && part.availability !== 'AGOTADO'
-  const categoryImage = CATEGORY_IMAGES[part.category] ?? promoElectricalImg
+  const categoryImage = resolvePartImage(part)
 
   const handleAdd = () => {
     if (!canAddToCart) return
@@ -201,7 +186,12 @@ export function PartCard({ part, onAddToCart }: PartCardProps) {
       <div className="mx-4 flex flex-wrap items-center justify-between gap-3 border-t border-brand-silver/25 py-3.5">
         <CurrencyAmount
           priceUsd={part.priceUsd}
-          exchangeRate={CURRENT_BCV_RATE}
+          priceVes={part.priceVes}
+          exchangeRate={
+            part.rateDate
+              ? { ...CURRENT_BCV_RATE, effectiveDate: part.rateDate }
+              : CURRENT_BCV_RATE
+          }
           showRateDate={false}
           nullPriceLabel="Precio por confirmar"
         />
