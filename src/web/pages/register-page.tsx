@@ -11,6 +11,7 @@ import {
 import { useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { Link } from 'react-router-dom'
+import { FieldError } from '../../shared/components/error-banner'
 import {
   registerSchema,
   type RegisterFormValues,
@@ -154,11 +155,7 @@ export function RegisterPage() {
                 className="w-full rounded-xl border border-brand-silver/50 bg-brand-white py-2.5 pl-10 pr-3.5 text-sm text-brand-black placeholder:text-brand-silver focus:border-brand-primary focus:outline-none"
               />
             </div>
-            {errors.fullName ? (
-              <p role="alert" className="mt-1.5 text-xs font-medium text-brand-primary">
-                {errors.fullName.message}
-              </p>
-            ) : null}
+            <FieldError message={errors.fullName?.message} />
           </div>
 
           <div>
@@ -183,11 +180,7 @@ export function RegisterPage() {
                 className="w-full rounded-xl border border-brand-silver/50 bg-brand-white py-2.5 pl-10 pr-3.5 text-sm text-brand-black placeholder:text-brand-silver focus:border-brand-primary focus:outline-none"
               />
             </div>
-            {errors.email ? (
-              <p role="alert" className="mt-1.5 text-xs font-medium text-brand-primary">
-                {errors.email.message}
-              </p>
-            ) : null}
+            <FieldError message={errors.email?.message} />
           </div>
 
           <div>
@@ -225,11 +218,7 @@ export function RegisterPage() {
                 )}
               </button>
             </div>
-            {errors.password ? (
-              <p role="alert" className="mt-1.5 text-xs font-medium text-brand-primary">
-                {errors.password.message}
-              </p>
-            ) : null}
+            <FieldError message={errors.password?.message} />
           </div>
 
           <div>
@@ -271,11 +260,7 @@ export function RegisterPage() {
                 )}
               </button>
             </div>
-            {errors.confirmPassword ? (
-              <p role="alert" className="mt-1.5 text-xs font-medium text-brand-primary">
-                {errors.confirmPassword.message}
-              </p>
-            ) : null}
+            <FieldError message={errors.confirmPassword?.message} />
           </div>
 
           <div className="px-1 pt-1">

@@ -1,8 +1,10 @@
 import { zodResolver } from '@hookform/resolvers/zod'
-import { AlertCircle, ArrowRight, Eye, EyeOff, Lock, Mail } from 'lucide-react'
+import { ArrowRight, Eye, EyeOff, Lock, Mail } from 'lucide-react'
 import { useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { GraphqlClientError } from '../../shared/api/graphql-client'
+import { ErrorBanner, FieldError } from '../../shared/components/error-banner'
 import {
   loginSchema,
   type LoginFormValues,
@@ -24,7 +26,7 @@ export function LoginPage() {
   const state = location.state as LocationState | null
   const destination = state?.from ?? '/mi-perfil'
 
-  const [serverError, setServerError] = useState<string | null>(null)
+  const [serverError, setServerError] = useState<GraphqlClientError | null>(null)
   const [showPassword, setShowPassword] = useState(false)
 
   const {
@@ -40,7 +42,11 @@ export function LoginPage() {
     setServerError(null)
     const result = loginWithCredentials(values.email, values.password)
     if (!result.ok) {
-      setServerError(result.message)
+      setServerError(
+        new GraphqlClientError(result.message, {
+          code: result.code ?? 'AUTH-401',
+        }),
+      )
       return
     }
     navigate(destination, { replace: true })
@@ -53,21 +59,7 @@ export function LoginPage() {
       subtitle="Ingresa con tu correo confirmado para gestionar tus pedidos, vehículos guardados y estado de cuenta."
     >
       <form onSubmit={handleSubmit(onSubmit)} noValidate className="space-y-5">
-        {serverError ? (
-          <div
-            role="alert"
-            className="flex items-start gap-2 rounded-xl border border-brand-primary/35 p-3.5 text-xs font-medium text-brand-primary"
-            style={{
-              backgroundColor: 'rgb(var(--brand-primary-rgb) / 0.07)',
-            }}
-          >
-            <AlertCircle
-              className="mt-0.5 h-4 w-4 shrink-0"
-              aria-hidden="true"
-            />
-            <span>{serverError}</span>
-          </div>
-        ) : null}
+        {serverError ? <ErrorBanner error={serverError} /> : null}
 
         <div>
           <label
@@ -91,11 +83,7 @@ export function LoginPage() {
               className="w-full rounded-xl border border-brand-silver/50 bg-brand-white py-2.5 pl-10 pr-3.5 text-sm text-brand-black placeholder:text-brand-silver focus:border-brand-primary focus:outline-none"
             />
           </div>
-          {errors.email ? (
-            <p role="alert" className="mt-1.5 text-xs font-medium text-brand-primary">
-              {errors.email.message}
-            </p>
-          ) : null}
+          <FieldError message={errors.email?.message} />
         </div>
 
         <div>
@@ -141,11 +129,7 @@ export function LoginPage() {
               )}
             </button>
           </div>
-          {errors.password ? (
-            <p role="alert" className="mt-1.5 text-xs font-medium text-brand-primary">
-              {errors.password.message}
-            </p>
-          ) : null}
+          <FieldError message={errors.password?.message} />
         </div>
 
         <div className="px-1 pt-1">
