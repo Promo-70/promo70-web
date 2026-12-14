@@ -63,6 +63,45 @@ export class GraphQLRequestError extends Error {
   }
 }
 
+const BACKOFFICE_STORAGE_KEY = 'karsys_backoffice_user'
+export const SESSION_EXPIRED_NOTICE_KEY = 'karsys_session_expired_notice'
+export const SESSION_EXPIRED_EVENT = 'karsys:session-expired'
+const SESSION_EXPIRED_MESSAGE =
+  'Tu sesión ha expirado. Por favor, inicia sesión nuevamente.'
+
+function isTokenExpiredError(code?: string, message?: string): boolean {
+  if (code === 'UNAUTHENTICATED' || code === 'AUTH-401' || code === 'HTTP-401') {
+    return true
+  }
+  return Boolean(
+    message &&
+      /token expired|jwt expired|session expired|invalid token/i.test(message),
+  )
+}
+
+function handleExpiredBackofficeSession(): void {
+  if (typeof window === 'undefined') {
+    return
+  }
+  try {
+    window.sessionStorage.removeItem(BACKOFFICE_STORAGE_KEY)
+    window.sessionStorage.setItem(
+      SESSION_EXPIRED_NOTICE_KEY,
+      'Tu sesión ha expirado. Inicia sesión nuevamente.',
+    )
+    window.dispatchEvent(new CustomEvent(SESSION_EXPIRED_EVENT))
+  } catch {
+    // Ignora restricciones de almacenamiento en entornos restringidos.
+  }
+
+  if (
+    window.location.pathname.startsWith('/admin') &&
+    window.location.pathname !== '/admin/login'
+  ) {
+    window.location.replace('/admin/login')
+  }
+}
+
 function normalizeHomologatedCode(rawCode: string): HomologatedErrorCode {
   if (rawCode.includes('-')) {
     return rawCode as HomologatedErrorCode
@@ -113,8 +152,16 @@ export function toHomologatedAppError(
         severity: 'warning',
       }
     }
+    if (isTokenExpiredError(error.code, error.message)) {
+      return {
+        code: 'AUTH-401',
+        title: 'Sesión expirada',
+        message: SESSION_EXPIRED_MESSAGE,
+        traceId: error.traceId,
+        severity: 'warning',
+      }
+    }
     if (
-      error.code === 'UNAUTHENTICATED' ||
       error.code === 'FORBIDDEN' ||
       error.code === 'AUTH-403' ||
       error.code === 'ACCOUNT_LOCKED'
@@ -211,15 +258,38 @@ export async function graphqlRequest<
   })
 
   if (!response.ok) {
+    if (response.status === 401 && options?.accessToken) {
+      handleExpiredBackofficeSession()
+    }
     throw new GraphQLRequestError({
-      message: `El servidor respondió con estado HTTP ${response.status}.`,
-      extensions: { code: `HTTP-${response.status}` },
+      message:
+        response.status === 401
+          ? SESSION_EXPIRED_MESSAGE
+          : `El servidor respondió con estado HTTP ${response.status}.`,
+      extensions: {
+        code: response.status === 401 ? 'AUTH-401' : `HTTP-${response.status}`,
+      },
     })
   }
 
   const payload = (await response.json()) as GraphQLResponse<TData>
   if (payload.errors && payload.errors.length > 0) {
-    throw new GraphQLRequestError(payload.errors[0])
+    const firstError = payload.errors[0]
+    if (
+      options?.accessToken &&
+      isTokenExpiredError(firstError.extensions?.code, firstError.message)
+    ) {
+      handleExpiredBackofficeSession()
+      throw new GraphQLRequestError({
+        ...firstError,
+        message: SESSION_EXPIRED_MESSAGE,
+        extensions: {
+          ...firstError.extensions,
+          code: 'AUTH-401',
+        },
+      })
+    }
+    throw new GraphQLRequestError(firstError)
   }
 
   if (!payload.data) {

@@ -22,7 +22,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { OperationalTopBar } from '../../common/components/operational-top-bar'
 import {
@@ -88,7 +88,25 @@ export function BackofficeLayout() {
   } = useBackofficeData()
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [userMenuOpen, setUserMenuOpen] = useState(false)
+  const userMenuRef = useRef<HTMLDivElement>(null)
   const [devPanelOpen, setDevPanelOpen] = useState(false)
+
+  useEffect(() => {
+    if (!userMenuOpen) {
+      return
+    }
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (
+        userMenuRef.current &&
+        !userMenuRef.current.contains(event.target as Node)
+      ) {
+        setUserMenuOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', handleOutsideClick)
+    return () => document.removeEventListener('mousedown', handleOutsideClick)
+  }, [userMenuOpen])
   const navigate = useNavigate()
   const location = useLocation()
 
@@ -117,7 +135,7 @@ export function BackofficeLayout() {
   }
 
   return (
-    <div className="flex min-h-screen w-full bg-[#F8F9FA] font-sans text-slate-800">
+    <div className="flex min-h-screen w-full bg-slate-50 font-sans text-slate-800">
       {sidebarOpen && (
         <div
           className="fixed inset-0 z-30 bg-slate-400/30 backdrop-blur-[1px] lg:hidden"
@@ -127,12 +145,12 @@ export function BackofficeLayout() {
       )}
 
       <aside
-        className={`fixed inset-y-0 left-0 z-40 flex shrink-0 flex-col border-r border-slate-200 bg-white text-slate-700 transition-all duration-200 lg:static lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-40 flex h-screen shrink-0 flex-col bg-[#5A1019] text-white transition-all duration-200 lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 ${
           sidebarCollapsed ? 'lg:w-[76px]' : 'w-64'
         } ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}
       >
         <div
-          className={`flex h-16 shrink-0 items-center border-b border-slate-200 ${
+          className={`flex h-16 shrink-0 items-center py-2 ${
             sidebarCollapsed ? 'justify-center px-2' : 'justify-between px-4'
           }`}
         >
@@ -140,7 +158,7 @@ export function BackofficeLayout() {
             <img
               src="/images/logo.png"
               alt="Logo Karsys Motriz"
-              className="h-9 w-auto max-w-[160px] object-contain"
+              className="h-11 w-auto max-w-[175px] origin-left scale-110 object-contain object-center brightness-0 invert"
             />
           )}
 
@@ -158,7 +176,7 @@ export function BackofficeLayout() {
                   ? 'Expandir menú lateral'
                   : 'Contraer menú lateral'
               }
-              className="hidden rounded-lg p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-[#7A1622] lg:inline-flex"
+              className="hidden rounded-lg p-1.5 text-white/75 transition-colors hover:bg-white/10 hover:text-white lg:inline-flex"
             >
               {sidebarCollapsed ? (
                 <PanelLeftOpen className="h-4 w-4" />
@@ -171,7 +189,7 @@ export function BackofficeLayout() {
               type="button"
               onClick={() => setSidebarOpen(false)}
               aria-label="Cerrar menú lateral"
-              className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 lg:hidden"
+              className="rounded-lg p-1 text-white/75 hover:bg-white/10 hover:text-white lg:hidden"
             >
               <X className="h-5 w-5" />
             </button>
@@ -180,7 +198,7 @@ export function BackofficeLayout() {
 
         <nav
           aria-label="Navegación administrativa"
-          className="flex-1 space-y-5 overflow-y-auto px-3 py-4"
+          className="min-h-0 flex-1 space-y-5 overflow-y-auto px-3 py-3"
         >
           {MODULE_GROUPS.map((group) => {
             const items = authorizedRoutes.filter(
@@ -193,7 +211,7 @@ export function BackofficeLayout() {
             return (
               <div key={group} className="space-y-1">
                 {!sidebarCollapsed && (
-                  <p className="px-2.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  <p className="px-2.5 text-[11px] font-semibold uppercase tracking-wider text-white/50">
                     {group}
                   </p>
                 )}
@@ -214,8 +232,8 @@ export function BackofficeLayout() {
                                 : 'gap-2.5 px-2.5'
                             } ${
                               isActive
-                                ? 'border-[#7A1622] bg-[#7A1622]/10 font-semibold text-[#7A1622]'
-                                : 'border-transparent font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+                                ? 'border-[#14B8A6] bg-white/15 font-semibold text-white'
+                                : 'border-transparent font-medium text-white/80 hover:bg-white/10 hover:text-white'
                             }`
                           }
                         >
@@ -233,14 +251,81 @@ export function BackofficeLayout() {
           })}
         </nav>
 
-        {user && !sidebarCollapsed && (
-          <div className="border-t border-slate-200 bg-slate-50/70 px-4 py-3">
-            <p className="truncate text-xs font-semibold text-slate-900">
-              {user.email}
-            </p>
-            <p className="truncate text-[11px] text-slate-500">
-              {ROLE_LABELS[user.role]}
-            </p>
+        {user && (
+          <div
+            ref={userMenuRef}
+            className={`relative shrink-0 border-t border-white/10 bg-[#4A0D14]/60 ${
+              sidebarCollapsed ? 'px-2 py-3' : 'px-3 py-2.5'
+            }`}
+          >
+            {userMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Menú de usuario"
+                className={`absolute bottom-full z-50 mb-2 rounded-xl border border-slate-200 bg-white p-2 text-slate-800 shadow-lg ${
+                  sidebarCollapsed ? 'left-2 w-56' : 'left-2 right-2'
+                }`}
+              >
+                <div className="border-b border-slate-100 px-2.5 py-2">
+                  <p className="truncate text-xs font-semibold text-slate-900">
+                    {user.email}
+                  </p>
+                  <p className="truncate text-[11px] text-slate-500">
+                    {ROLE_LABELS[user.role]}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setUserMenuOpen(false)
+                    handleLogout()
+                  }}
+                  className="mt-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-[#7A1622] transition-colors hover:bg-[#7A1622]/5"
+                >
+                  <LogOut className="h-3.5 w-3.5 shrink-0" />
+                  <span>Cerrar sesión</span>
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setUserMenuOpen((prev) => !prev)}
+              aria-expanded={userMenuOpen}
+              aria-haspopup="menu"
+              title={`${user.email} · ${ROLE_LABELS[user.role]}`}
+              className={`flex w-full items-center rounded-lg p-1.5 text-left transition-colors hover:bg-white/10 ${
+                sidebarCollapsed ? 'justify-center' : 'justify-between gap-2'
+              }`}
+            >
+              {sidebarCollapsed ? (
+                <span className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-white/15 text-xs font-bold uppercase text-white">
+                  {user.email.slice(0, 2)}
+                </span>
+              ) : (
+                <>
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/15 text-[11px] font-bold uppercase text-white">
+                      {user.email.slice(0, 2)}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-semibold text-white">
+                        {user.email}
+                      </p>
+                      <p className="truncate text-[11px] text-white/65">
+                        {ROLE_LABELS[user.role]}
+                      </p>
+                    </div>
+                  </div>
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 shrink-0 text-white/65 transition-transform ${
+                      userMenuOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </>
+              )}
+            </button>
           </div>
         )}
       </aside>
@@ -277,7 +362,10 @@ export function BackofficeLayout() {
           }
           rightSlot={
             <div className="flex items-center gap-2">
-              <ApiHealthBadge />
+              <ApiHealthBadge
+                connectionStatus={connectionStatus}
+                lastSyncedAt={lastSyncedAt}
+              />
               {offlineConflicts.length > 0 && (
                 <Link
                   to={
@@ -293,19 +381,11 @@ export function BackofficeLayout() {
                   </span>
                 </Link>
               )}
-              <button
-                type="button"
-                onClick={handleLogout}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#7A1622] bg-white px-3 py-1.5 text-xs font-semibold text-[#7A1622] transition-colors hover:bg-[#7A1622]/5"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-                <span>Salir</span>
-              </button>
             </div>
           }
         />
 
-        <main className="flex-1 overflow-y-auto px-4 py-4 sm:px-6 lg:px-8">
+        <main className="flex-1 px-4 py-4 sm:px-6 lg:px-8">
           <div className="w-full">
             {lastSyncNotice && (
               <div className="mb-4 flex items-center justify-between rounded-xl border border-[#0D9488]/30 bg-[#0D9488]/10 px-4 py-2.5 text-xs font-semibold text-[#0D9488]">

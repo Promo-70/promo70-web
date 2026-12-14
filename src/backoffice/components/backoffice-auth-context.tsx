@@ -1,5 +1,12 @@
-import { useCallback, useMemo, useState, type ReactNode } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react'
 import { loginWithBackend } from '../../common/api/domains/auth-api'
+import { SESSION_EXPIRED_EVENT } from '../../common/api/graphql-client'
 import type {
   BcvRateInfo,
   ConnectionStatus,
@@ -91,6 +98,16 @@ export function BackofficeAuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(() => {
     persistUser(null)
+  }, [persistUser])
+
+  useEffect(() => {
+    const handleSessionExpired = () => {
+      persistUser(null)
+    }
+    window.addEventListener(SESSION_EXPIRED_EVENT, handleSessionExpired)
+    return () => {
+      window.removeEventListener(SESSION_EXPIRED_EVENT, handleSessionExpired)
+    }
   }, [persistUser])
 
   const switchRole = useCallback(

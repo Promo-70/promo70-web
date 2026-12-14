@@ -7,6 +7,7 @@ import {
   listBackendCars,
   listBackendCategories,
   listBackendEngines,
+  listBackendManufacturers,
   listBackendProducts,
   listBackendTechnicalSources,
   listBackendUnitMeasures,
@@ -18,6 +19,7 @@ import {
   type BackendCar,
   type BackendEngine,
   type BackendFitmentType,
+  type BackendManufacturer,
   type BackendProduct,
   type BackendProductCategory,
   type BackendTechnicalSource,
@@ -48,6 +50,7 @@ export interface CatalogBootstrapData {
   products: CatalogProduct[]
   rawProducts: BackendProduct[]
   categories: BackendProductCategory[]
+  manufacturers: BackendManufacturer[]
   unitMeasures: BackendUnitMeasure[]
   technicalSources: BackendTechnicalSource[]
   cars: BackendCar[]
@@ -82,7 +85,7 @@ export interface SaveBackendCatalogInput {
   oemCode: string
   internalSku: string
   name: string
-  manufacturerBrand: string
+  manufacturerId: string
   costUsd: string
   priceUsd: string
   isActive: boolean
@@ -141,7 +144,7 @@ function formatCompatibilityVehiclesSummary(product: BackendProduct): string {
 function mapBackendEquivalences(product: BackendProduct): ProductEquivalence[] {
   const asSource = (product.productEquivalencesAsProduct ?? []).map((eq) => ({
     sku: eq.equivalentProduct?.internalSku ?? eq.equivalentProductId,
-    brand: eq.equivalentProduct?.manufacturerBrand ?? 'Equivalente',
+    brand: eq.equivalentProduct?.manufacturer?.name ?? 'Equivalente',
     type: (eq.isBidirectional ? 'Directo' : 'Condicionado') as
       | 'Directo'
       | 'Condicionado',
@@ -149,7 +152,7 @@ function mapBackendEquivalences(product: BackendProduct): ProductEquivalence[] {
   const asTarget = (product.productEquivalencesAsEquivalentProduct ?? []).map(
     (eq) => ({
       sku: eq.product?.internalSku ?? eq.productId,
-      brand: eq.product?.manufacturerBrand ?? 'Equivalente',
+      brand: eq.product?.manufacturer?.name ?? 'Equivalente',
       type: (eq.isBidirectional ? 'Directo' : 'Condicionado') as
         | 'Directo'
         | 'Condicionado',
@@ -181,7 +184,7 @@ export function mapBackendProductToCatalog(
     id: product.id,
     sku: product.internalSku,
     name: product.name,
-    brand: product.manufacturerBrand,
+    brand: product.manufacturer?.name ?? '',
     gama: 'OEM',
     category: product.category.name,
     oemCode: product.oemCode,
@@ -213,20 +216,29 @@ export function mapBackendProductToCatalog(
 export async function loadCatalogBootstrap(
   accessToken?: string | null,
 ): Promise<CatalogBootstrapData> {
-  const [rawProducts, categories, unitMeasures, technicalSources, cars, engines] =
-    await Promise.all([
-      listBackendProducts({ take: 200 }, accessToken),
-      listBackendCategories(accessToken),
-      listBackendUnitMeasures(accessToken),
-      listBackendTechnicalSources(accessToken),
-      listBackendCars(accessToken),
-      listBackendEngines(accessToken),
-    ])
+  const [
+    rawProducts,
+    categories,
+    manufacturers,
+    unitMeasures,
+    technicalSources,
+    cars,
+    engines,
+  ] = await Promise.all([
+    listBackendProducts({ take: 200 }, accessToken),
+    listBackendCategories(accessToken),
+    listBackendManufacturers(accessToken),
+    listBackendUnitMeasures(accessToken),
+    listBackendTechnicalSources(accessToken),
+    listBackendCars(accessToken),
+    listBackendEngines(accessToken),
+  ])
 
   return {
     products: rawProducts.map(mapBackendProductToCatalog),
     rawProducts,
     categories,
+    manufacturers,
     unitMeasures,
     technicalSources,
     cars,
@@ -261,7 +273,7 @@ export async function saveBackendCatalogProduct(
     oemCode: input.oemCode.trim().toUpperCase(),
     internalSku: input.internalSku.trim().toUpperCase(),
     name: input.name.trim(),
-    manufacturerBrand: input.manufacturerBrand.trim() || 'Genérica',
+    manufacturerId: input.manufacturerId || null,
     fitmentType,
     priceUsd: Number(input.priceUsd || 0).toFixed(2),
     costUsd: Number(input.costUsd || 0).toFixed(2),
