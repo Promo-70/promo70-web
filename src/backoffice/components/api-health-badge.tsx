@@ -4,11 +4,21 @@ import {
   checkApiHealth,
   type ApiHealthStatus,
 } from '../../common/api/health-service'
+import type { ConnectionStatus } from '../../common/types/operational'
+import { formatShortTime } from '../../common/utils/currency'
+
+export interface ApiHealthBadgeProps {
+  connectionStatus?: ConnectionStatus
+  lastSyncedAt?: string
+}
 
 /**
- * Indicador compacto del estado de conexión contra GET /health del backend.
+ * Indicador compacto y unificado del estado de conexión (RNF-04) y salud de la API /health.
  */
-export function ApiHealthBadge() {
+export function ApiHealthBadge({
+  connectionStatus = 'ONLINE',
+  lastSyncedAt,
+}: ApiHealthBadgeProps) {
   const [health, setHealth] = useState<ApiHealthStatus | null>(null)
   const [checking, setChecking] = useState(true)
 
@@ -32,38 +42,54 @@ export function ApiHealthBadge() {
     return () => controller.abort()
   }, [])
 
-  const isConnected = health?.ok === true
+  const isSimulatedOffline = connectionStatus === 'OFFLINE'
+  const isConnected = !isSimulatedOffline && health?.ok === true
+  const syncSuffix = lastSyncedAt ? ` · ${formatShortTime(lastSyncedAt)}` : ''
+
+  if (isSimulatedOffline) {
+    return (
+      <span
+        role="status"
+        title={`Modo sin conexión activo${lastSyncedAt ? ` · Última sincronización ${formatShortTime(lastSyncedAt)}` : ''}`}
+        className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800"
+      >
+        <WifiOff className="h-3 w-3 shrink-0" />
+        <span>Sin conexión{syncSuffix}</span>
+      </span>
+    )
+  }
 
   return (
     <button
       type="button"
+      role="status"
       onClick={() => void runCheck()}
       title={
         health
-          ? `API: ${health.endpoint} (${health.status} · ${health.latencyMs} ms)`
+          ? `API: ${health.endpoint} (${health.status} · ${health.latencyMs} ms)${lastSyncedAt ? ` · Datos: ${formatShortTime(lastSyncedAt)}` : ''}`
           : 'Verificando conexión con la API...'
       }
       className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
         checking
           ? 'border-slate-200 bg-slate-50 text-slate-600'
           : isConnected
-            ? 'border-[#0D9488]/30 bg-[#0D9488]/10 text-[#0D9488] hover:bg-[#0D9488]/15'
+            ? 'border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300 hover:bg-slate-100'
             : 'border-red-200 bg-red-50 text-[#7A1622] hover:bg-red-100'
       }`}
     >
       {checking ? (
-        <RefreshCw className="h-3 w-3 animate-spin" />
+        <RefreshCw className="h-3 w-3 animate-spin text-slate-500" />
       ) : isConnected ? (
-        <Activity className="h-3 w-3" />
+        <Activity className="h-3 w-3 text-[#0D9488]" />
       ) : (
         <WifiOff className="h-3 w-3" />
       )}
       <span>
         {checking
-          ? 'API...'
+          ? 'Sincronizando...'
           : isConnected
-            ? `Conectado · ${health.latencyMs} ms`
-            : 'Sin conexión'}
+            ? `En línea · ${health.latencyMs} ms`
+            : `Sin conexión${syncSuffix}`}
       </span>
     </button>
   )

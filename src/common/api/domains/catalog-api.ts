@@ -2,6 +2,13 @@ import { graphqlRequest } from '../graphql-client'
 
 export type BackendFitmentType = 'SPECIFIC' | 'UNIVERSAL'
 
+export interface BackendManufacturer {
+  id: string
+  publicId: string
+  name: string
+  isActive: boolean
+}
+
 export interface BackendProductCategory {
   id: string
   publicId: string
@@ -127,13 +134,19 @@ export interface BackendProductEquivalence {
     id: string
     internalSku: string
     name: string
-    manufacturerBrand: string
+    manufacturer?: {
+      id: string
+      name: string
+    } | null
   } | null
   equivalentProduct?: {
     id: string
     internalSku: string
     name: string
-    manufacturerBrand: string
+    manufacturer?: {
+      id: string
+      name: string
+    } | null
   } | null
 }
 
@@ -162,7 +175,8 @@ export interface BackendProduct {
   internalSku: string
   name: string
   description: string | null
-  manufacturerBrand: string
+  manufacturerId: string
+  manufacturer: BackendManufacturer
   fitmentType: BackendFitmentType
   technicalSpecs: Record<string, unknown> | null
   priceUsd: string
@@ -191,6 +205,7 @@ export interface BackendProduct {
 
 export interface BackendProductFilter {
   categoryId?: string | null
+  manufacturerId?: string | null
   isActive?: boolean | null
   fitmentType?: BackendFitmentType | null
   search?: string | null
@@ -204,7 +219,7 @@ export interface BackendProductCreateInput {
   internalSku?: string | null
   name?: string | null
   description?: string | null
-  manufacturerBrand?: string | null
+  manufacturerId?: string | null
   fitmentType?: BackendFitmentType | null
   technicalSpecs?: Record<string, unknown> | null
   priceUsd?: string | null
@@ -239,7 +254,13 @@ const PRODUCT_FIELDS = `
   internalSku
   name
   description
-  manufacturerBrand
+  manufacturerId
+  manufacturer {
+    id
+    publicId
+    name
+    isActive
+  }
   fitmentType
   technicalSpecs
   priceUsd
@@ -348,7 +369,10 @@ const PRODUCT_FIELDS = `
       id
       internalSku
       name
-      manufacturerBrand
+      manufacturer {
+        id
+        name
+      }
     }
   }
   productEquivalencesAsEquivalentProduct(take: 50) {
@@ -369,7 +393,10 @@ const PRODUCT_FIELDS = `
       id
       internalSku
       name
-      manufacturerBrand
+      manufacturer {
+        id
+        name
+      }
     }
   }
 `
@@ -402,6 +429,28 @@ const UPDATE_PRODUCT_MUTATION = `
   mutation UpdateProduct($id: BigInt!, $data: ProductUpdateInput!) {
     updateProduct(id: $id, data: $data) {
       ${PRODUCT_FIELDS}
+    }
+  }
+`
+
+const LIST_MANUFACTURERS_QUERY = `
+  query Manufacturers($take: Int) {
+    manufacturers(take: $take) {
+      id
+      publicId
+      name
+      isActive
+    }
+  }
+`
+
+const CREATE_MANUFACTURER_MUTATION = `
+  mutation CreateManufacturer($data: ManufacturerCreateInput!) {
+    createManufacturer(data: $data) {
+      id
+      publicId
+      name
+      isActive
     }
   }
 `
@@ -602,13 +651,19 @@ const LIST_EQUIVALENCES_QUERY = `
         id
         internalSku
         name
-        manufacturerBrand
+        manufacturer {
+          id
+          name
+        }
       }
       equivalentProduct {
         id
         internalSku
         name
-        manufacturerBrand
+        manufacturer {
+          id
+          name
+        }
       }
     }
   }
@@ -704,6 +759,31 @@ export async function updateBackendProduct(
     { id: string; data: BackendProductUpdateInput }
   >(UPDATE_PRODUCT_MUTATION, { id, data: input }, { accessToken })
   return data.updateProduct
+}
+
+export async function listBackendManufacturers(
+  accessToken?: string | null,
+): Promise<BackendManufacturer[]> {
+  const data = await graphqlRequest<
+    { manufacturers: BackendManufacturer[] },
+    { take: number }
+  >(LIST_MANUFACTURERS_QUERY, { take: 200 }, { accessToken })
+  return data.manufacturers
+}
+
+export async function createBackendManufacturer(
+  name: string,
+  accessToken: string,
+): Promise<BackendManufacturer> {
+  const data = await graphqlRequest<
+    { createManufacturer: BackendManufacturer },
+    { data: { name: string; isActive: boolean } }
+  >(
+    CREATE_MANUFACTURER_MUTATION,
+    { data: { name: name.trim(), isActive: true } },
+    { accessToken },
+  )
+  return data.createManufacturer
 }
 
 export async function listBackendCategories(
