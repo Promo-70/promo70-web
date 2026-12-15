@@ -69,8 +69,9 @@ describe('Karsys Motriz Backoffice', () => {
       </MemoryRouter>,
     )
 
-    expect(screen.getByRole('alert')).toHaveTextContent('AUTH-403')
-    expect(screen.getByRole('alert')).toHaveTextContent(/acceso denegado/i)
+    const alert = screen.getByRole('alert')
+    expect(alert).toHaveTextContent(/acceso denegado a bo-12/i)
+    expect(alert).toHaveTextContent(/no cuenta con permisos para acceder/i)
   })
 
   test('calcula conversión bimonetaria USD a VES y stock vendible neto (RN-11)', () => {
@@ -120,13 +121,12 @@ describe('Karsys Motriz Backoffice', () => {
 
     // Selecciona el pedido PED-2026-0149 cuyo pago está en REPORTED (sin verificar)
     fireEvent.click(screen.getByText('PED-2026-0149'))
-    fireEvent.click(
-      screen.getByRole('button', { name: /registrar despacho/i }),
-    )
 
-    expect(screen.getByRole('alert')).toHaveTextContent('PAG-001')
-    expect(screen.getByRole('alert')).toHaveTextContent(
-      /despacho bloqueado por conciliación/i,
+    expect(screen.getByRole('status')).toHaveTextContent(
+      /pago pendiente de verificación por caja.*despacho permanecerá bloqueado/i,
     )
+    expect(
+      screen.getByRole('button', { name: /registrar despacho/i }),
+    ).toBeDisabled()
   })
 })
