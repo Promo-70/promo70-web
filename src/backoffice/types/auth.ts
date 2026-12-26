@@ -50,6 +50,9 @@ export interface BackofficeUser {
   email: string
   role: InternalRole
   accessToken?: string | null
+  refreshToken?: string | null
+  accessExpiresAt?: number | null
+  refreshExpiresAt?: number | null
 }
 
 /**

@@ -70,7 +70,9 @@ describe('Karsys Motriz Backoffice', () => {
     )
 
     const alert = screen.getByRole('alert')
-    expect(alert).toHaveTextContent(/acceso denegado a bo-12/i)
+    expect(alert).toHaveTextContent(
+      /acceso denegado a configuración y auditoría/i,
+    )
     expect(alert).toHaveTextContent(/no cuenta con permisos para acceder/i)
   })
 

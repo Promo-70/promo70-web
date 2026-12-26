@@ -1,5 +1,5 @@
 import { ChevronDown, Plus, Search, Trash2, X } from 'lucide-react'
-import type { Dispatch, FormEvent, SetStateAction } from 'react'
+import { useRef, type Dispatch, type FormEvent, type SetStateAction } from 'react'
 import { createPortal } from 'react-dom'
 import {
   createBackendManufacturer,
@@ -220,6 +220,9 @@ export function CatalogProductModal({
   onClose,
   onSubmit,
 }: CatalogProductModalProps) {
+  const manufacturerInputRef = useRef<HTMLInputElement>(null)
+  const categoryInputRef = useRef<HTMLInputElement>(null)
+
   if (!isOpen) {
     return null
   }
@@ -338,6 +341,7 @@ export function CatalogProductModal({
                   <div className="relative">
                     <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
                     <input
+                      ref={manufacturerInputRef}
                       type="text"
                       role="combobox"
                       aria-expanded={manufacturerDropdownOpen}
@@ -345,13 +349,17 @@ export function CatalogProductModal({
                       value={
                         manufacturerDropdownOpen ? manufacturerQuery : form.brand
                       }
-                      onFocus={() => {
+                      onFocus={(e) => {
                         clearFieldError('manufacturerId')
                         setManufacturerDropdownOpen(true)
-                        setManufacturerQuery('')
+                        setManufacturerQuery(form.brand)
+                        e.currentTarget.select()
                       }}
                       onBlur={() => {
-                        setTimeout(() => setManufacturerDropdownOpen(false), 150)
+                        setTimeout(() => {
+                          setManufacturerDropdownOpen(false)
+                          setManufacturerQuery('')
+                        }, 150)
                       }}
                       onChange={(e) => {
                         clearFieldError('manufacturerId')
@@ -368,10 +376,15 @@ export function CatalogProductModal({
                     (() => {
                       const cleanQuery = sanitizeText(manufacturerQuery)
                       const qLower = cleanQuery.toLowerCase()
+                      const isShowingSelected =
+                        Boolean(form.brand) &&
+                        qLower === form.brand.trim().toLowerCase()
                       const filteredMfrs = backendManufacturers.filter(
                         (m) =>
                           m.isActive &&
-                          (!qLower || m.name.toLowerCase().includes(qLower)),
+                          (!qLower ||
+                            isShowingSelected ||
+                            m.name.toLowerCase().includes(qLower)),
                       )
                       const exactMatch = backendManufacturers.some(
                         (m) => m.name.toLowerCase() === qLower,
@@ -398,6 +411,7 @@ export function CatalogProductModal({
                                 }))
                                 setManufacturerQuery('')
                                 setManufacturerDropdownOpen(false)
+                                manufacturerInputRef.current?.blur()
                               }}
                               className={`flex w-full items-center justify-between px-3 py-1.5 text-left text-xs hover:bg-slate-100 ${
                                 form.manufacturerId === m.id
@@ -445,6 +459,7 @@ export function CatalogProductModal({
                                   clearFieldError('manufacturerId')
                                   setManufacturerQuery('')
                                   setManufacturerDropdownOpen(false)
+                                  manufacturerInputRef.current?.blur()
                                 } catch (err) {
                                   setModalError(
                                     toHomologatedAppError(
@@ -483,21 +498,23 @@ export function CatalogProductModal({
                   <div className="relative">
                     <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
                     <input
+                      ref={categoryInputRef}
                       type="text"
                       role="combobox"
                       aria-expanded={categoryDropdownOpen}
                       aria-label="Categoría"
                       value={categoryDropdownOpen ? categoryQuery : form.category}
-                      onFocus={() => {
+                      onFocus={(e) => {
                         clearFieldError('categoryId')
                         setCategoryDropdownOpen(true)
-                        setCategoryQuery('')
+                        setCategoryQuery(form.category)
+                        e.currentTarget.select()
                       }}
                       onBlur={() => {
-                        window.setTimeout(
-                          () => setCategoryDropdownOpen(false),
-                          150,
-                        )
+                        window.setTimeout(() => {
+                          setCategoryDropdownOpen(false)
+                          setCategoryQuery('')
+                        }, 150)
                       }}
                       onChange={(e) => {
                         clearFieldError('categoryId')
@@ -514,6 +531,9 @@ export function CatalogProductModal({
                     (() => {
                       const cleanQuery = sanitizeText(categoryQuery)
                       const qLower = cleanQuery.toLowerCase()
+                      const isShowingSelected =
+                        Boolean(form.category) &&
+                        qLower === form.category.trim().toLowerCase()
                       const categoryItems =
                         backendCategories.length > 0
                           ? backendCategories.map((c) => ({
@@ -529,7 +549,9 @@ export function CatalogProductModal({
                             }))
                       const filteredCategories = categoryItems.filter(
                         (cat) =>
-                          !qLower || cat.name.toLowerCase().includes(qLower),
+                          !qLower ||
+                          isShowingSelected ||
+                          cat.name.toLowerCase().includes(qLower),
                       )
                       const exactMatch = categoryItems.some(
                         (cat) => cat.name.toLowerCase() === qLower,
@@ -555,6 +577,7 @@ export function CatalogProductModal({
                                 }))
                                 setCategoryQuery('')
                                 setCategoryDropdownOpen(false)
+                                categoryInputRef.current?.blur()
                               }}
                               className={`flex w-full items-center justify-between px-3 py-1.5 text-left text-xs hover:bg-slate-100 ${
                                 (cat.id && form.categoryId === cat.id) ||
@@ -592,6 +615,7 @@ export function CatalogProductModal({
                                 }))
                                 setCategoryQuery('')
                                 setCategoryDropdownOpen(false)
+                                categoryInputRef.current?.blur()
                               }}
                               className="flex w-full items-center gap-1.5 border-t border-slate-100 px-3 py-2 text-left text-xs font-semibold text-[#0D9488] hover:bg-[#0D9488]/10"
                             >

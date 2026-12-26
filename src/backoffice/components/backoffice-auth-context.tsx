@@ -5,8 +5,16 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { loginWithBackend } from '../../common/api/domains/auth-api'
-import { SESSION_EXPIRED_EVENT } from '../../common/api/graphql-client'
+import {
+  loginWithBackend,
+  logoutFromBackend,
+} from '../../common/api/domains/auth-api'
+import {
+  GraphQLRequestError,
+  SESSION_EXPIRED_EVENT,
+  SESSION_REFRESHED_EVENT,
+  type SessionRefreshedDetail,
+} from '../../common/api/graphql-client'
 import type {
   BcvRateInfo,
   ConnectionStatus,
@@ -21,14 +29,25 @@ import {
 
 const STORAGE_KEY = 'karsys_backoffice_user'
 
-function mapBackendRoles(
-  roles: ReadonlyArray<string>,
-  fallbackRole: InternalRole = 'ADMIN_SISTEMA',
-): InternalRole {
-  const matched = roles.find((r): r is InternalRole =>
-    (ALL_INTERNAL_ROLES as ReadonlyArray<string>).includes(r),
-  )
-  return matched ?? fallbackRole
+const BACKEND_ROLE_ALIASES: Readonly<Record<string, InternalRole>> = {
+  ADMIN: 'ADMIN_SISTEMA',
+  GERENTE: 'GERENCIA',
+  VENDEDOR: 'VENDEDOR_MOSTRADOR',
+  CATALOGO: 'GESTOR_CATALOGO',
+}
+
+function mapBackendRoles(roles: ReadonlyArray<string>): InternalRole | null {
+  for (const rawRole of roles) {
+    const normalized = rawRole.trim().toUpperCase()
+    if ((ALL_INTERNAL_ROLES as ReadonlyArray<string>).includes(normalized)) {
+      return normalized as InternalRole
+    }
+    const aliased = BACKEND_ROLE_ALIASES[normalized]
+    if (aliased) {
+      return aliased
+    }
+  }
+  return null
 }
 
 function readStoredUser(): BackofficeUser | null {
@@ -76,13 +95,23 @@ export function BackofficeAuthProvider({ children }: { children: ReactNode }) {
     async (
       email: string,
       password: string,
-      fallbackRole: InternalRole = 'ADMIN_SISTEMA',
+      _ignoredFallbackRole?: InternalRole,
     ) => {
+      void _ignoredFallbackRole
       const payload = await loginWithBackend({
         login: email.trim(),
         password,
+        client: 'BACKOFFICE',
       })
-      const resolvedRole = mapBackendRoles(payload.user.roles, fallbackRole)
+      const resolvedRole = mapBackendRoles(payload.user.roles)
+      if (!resolvedRole) {
+        throw new GraphQLRequestError({
+          message:
+            'Tu cuenta no posee un rol interno autorizado para ingresar al Backoffice.',
+          extensions: { code: 'FORBIDDEN' },
+        })
+      }
+      const now = Date.now()
       persistUser({
         id: payload.user.id,
         fullName:
@@ -91,22 +120,63 @@ export function BackofficeAuthProvider({ children }: { children: ReactNode }) {
         email: payload.user.email,
         role: resolvedRole,
         accessToken: payload.accessToken,
+        refreshToken: payload.refreshToken,
+        accessExpiresAt: now + payload.expiresIn * 1000,
+        refreshExpiresAt: now + payload.refreshExpiresIn * 1000,
       })
     },
     [persistUser],
   )
 
   const logout = useCallback(() => {
+    const activeAccessToken = user?.accessToken
+    const activeRefreshToken = user?.refreshToken
     persistUser(null)
-  }, [persistUser])
+    if (activeAccessToken && activeRefreshToken) {
+      void logoutFromBackend(activeAccessToken, activeRefreshToken).catch(
+        () => {
+          // El cierre local se mantiene aunque la red falle.
+        },
+      )
+    }
+  }, [persistUser, user?.accessToken, user?.refreshToken])
 
   useEffect(() => {
     const handleSessionExpired = () => {
       persistUser(null)
     }
+    const handleSessionRefreshed = (event: Event) => {
+      const detail = (event as CustomEvent<SessionRefreshedDetail>).detail
+      if (!detail) {
+        return
+      }
+      setUser((prev) => {
+        if (!prev) {
+          return prev
+        }
+        const nextUser: BackofficeUser = {
+          ...prev,
+          accessToken: detail.accessToken,
+          refreshToken: detail.refreshToken,
+          accessExpiresAt: detail.accessExpiresAt,
+          refreshExpiresAt: detail.refreshExpiresAt,
+        }
+        try {
+          sessionStorage.setItem(STORAGE_KEY, JSON.stringify(nextUser))
+        } catch {
+          // Ignora restricciones de almacenamiento.
+        }
+        return nextUser
+      })
+    }
     window.addEventListener(SESSION_EXPIRED_EVENT, handleSessionExpired)
+    window.addEventListener(SESSION_REFRESHED_EVENT, handleSessionRefreshed)
     return () => {
       window.removeEventListener(SESSION_EXPIRED_EVENT, handleSessionExpired)
+      window.removeEventListener(
+        SESSION_REFRESHED_EVENT,
+        handleSessionRefreshed,
+      )
     }
   }, [persistUser])
 
