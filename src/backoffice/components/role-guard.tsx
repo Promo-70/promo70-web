@@ -1,7 +1,11 @@
 import type { ReactNode } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { HomologatedErrorAlert } from '../../common/components/homologated-error-alert'
-import { ROLE_LABELS, canAccessRoute } from '../data/navigation'
+import {
+  BACKOFFICE_ROUTES,
+  ROLE_LABELS,
+  canAccessRoute,
+} from '../data/navigation'
 import type { BackofficeScreenCode, InternalRole } from '../types/auth'
 import { useBackofficeAuth } from './backoffice-auth-store'
 
@@ -41,12 +45,17 @@ export function RoleGuard({
   }
 
   if (!canAccessRoute(user.role, allowedRoles)) {
+    const routeMeta = BACKOFFICE_ROUTES.find(
+      (route) => route.code === screenCode,
+    )
+    const moduleLabel = routeMeta?.shortLabel ?? 'este módulo'
+
     return (
       <div className="mx-auto max-w-2xl py-8">
         <HomologatedErrorAlert
           error={{
             code: 'AUTH-403',
-            title: `Acceso denegado a ${screenCode}`,
+            title: `Acceso denegado a ${moduleLabel}`,
             message: `Tu rol actual (${ROLE_LABELS[user.role]}) no cuenta con permisos para acceder a este módulo. El intento ha sido registrado para auditoría.`,
             actionLabel: 'Volver al Dashboard',
             severity: 'error',

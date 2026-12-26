@@ -91,6 +91,12 @@ export function BackofficeLayout() {
   const [userMenuOpen, setUserMenuOpen] = useState(false)
   const userMenuRef = useRef<HTMLDivElement>(null)
   const [devPanelOpen, setDevPanelOpen] = useState(false)
+  const [qaUnlockedForUserId, setQaUnlockedForUserId] = useState<string | null>(
+    null,
+  )
+  const canShowQaPanel =
+    Boolean(user) &&
+    (user?.role === 'ADMIN_SISTEMA' || qaUnlockedForUserId === user?.id)
 
   useEffect(() => {
     if (!userMenuOpen) {
@@ -405,7 +411,8 @@ export function BackofficeLayout() {
         </main>
       </div>
 
-      {/* Panel flotante colapsable de desarrollo / pruebas RBAC y conectividad */}
+      {/* Panel flotante colapsable de desarrollo / pruebas RBAC y conectividad (solo ADMIN_SISTEMA) */}
+      {canShowQaPanel && (
       <div className="fixed bottom-4 right-4 z-50">
         {devPanelOpen ? (
           <div className="w-64 space-y-3 rounded-xl border border-slate-200 bg-white p-3.5 shadow-lg">
@@ -436,9 +443,12 @@ export function BackofficeLayout() {
                 <select
                   aria-label="Cambiar rol activo"
                   value={user.role}
-                  onChange={(event) =>
+                  onChange={(event) => {
+                    if (user.role === 'ADMIN_SISTEMA') {
+                      setQaUnlockedForUserId(user.id)
+                    }
                     switchRole(event.target.value as InternalRole)
-                  }
+                  }}
                   className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-900 focus:border-[#7A1622] focus:outline-none focus:ring-2 focus:ring-[#7A1622]/15"
                 >
                   {ALL_INTERNAL_ROLES.map((role) => (
@@ -496,6 +506,7 @@ export function BackofficeLayout() {
           </button>
         )}
       </div>
+      )}
     </div>
   )
 }

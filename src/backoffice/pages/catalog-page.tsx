@@ -1054,6 +1054,17 @@ export function CatalogPage() {
         )}
       </div>
 
+      {!loadingCatalog && backendProducts === null && (
+        <div
+          role="status"
+          className="rounded-lg border border-amber-400 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-950"
+        >
+          <strong>Respaldo local activo:</strong> no se recibieron datos del
+          servidor. Las altas o ediciones mostradas bajo este aviso{' '}
+          <strong>no validan persistencia en backend</strong>.
+        </div>
+      )}
+
       {pageError && (
         <HomologatedErrorAlert
           error={{ ...pageError, actionLabel: 'Reintentar' }}

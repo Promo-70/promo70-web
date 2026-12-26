@@ -1,4 +1,4 @@
-import { Eye, EyeOff, KeyRound, LogIn, Mail } from 'lucide-react'
+import { Eye, EyeOff, LogIn, Mail } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import {
@@ -9,8 +9,6 @@ import { HomologatedErrorAlert } from '../../common/components/homologated-error
 import type { AppError } from '../../common/types/operational'
 import { ApiHealthBadge } from '../components/api-health-badge'
 import { useBackofficeAuth } from '../components/backoffice-auth-store'
-import { ALL_INTERNAL_ROLES, ROLE_LABELS } from '../data/navigation'
-import type { InternalRole } from '../types/auth'
 
 interface LocationState {
   from?: {
@@ -27,10 +25,9 @@ export function AdminLoginPage() {
   const location = useLocation()
   const state = location.state as LocationState | null
 
-  const [email, setEmail] = useState('taller.prueba@example.test')
+  const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
-  const [role, setRole] = useState<InternalRole>('ADMIN_SISTEMA')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState<AppError | null>(() => {
     try {
@@ -66,7 +63,7 @@ export function AdminLoginPage() {
     setError(null)
     setIsSubmitting(true)
     try {
-      await login(email, password, role)
+      await login(email, password)
       const target = state?.from?.pathname || '/admin/catalogo'
       navigate(target, { replace: true })
     } catch (err) {
@@ -79,12 +76,6 @@ export function AdminLoginPage() {
     } finally {
       setIsSubmitting(false)
     }
-  }
-
-  const handleFillDemoCredentials = () => {
-    setEmail('taller.prueba@example.test')
-    setPassword('clave-de-prueba-1')
-    setError(null)
   }
 
   return (
@@ -175,28 +166,7 @@ export function AdminLoginPage() {
             </div>
           </div>
 
-          <div className="space-y-1.5">
-            <label
-              htmlFor="admin-role"
-              className="block text-xs font-semibold text-slate-700"
-            >
-              Rol de acceso
-            </label>
-            <select
-              id="admin-role"
-              value={role}
-              onChange={(event) => setRole(event.target.value as InternalRole)}
-              className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 transition-colors focus:border-[#7A1622] focus:outline-none focus:ring-2 focus:ring-[#7A1622]/15"
-            >
-              {ALL_INTERNAL_ROLES.map((item) => (
-                <option key={item} value={item}>
-                  {ROLE_LABELS[item]}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="space-y-3 pt-1">
+          <div className="pt-1">
             <button
               type="submit"
               disabled={isSubmitting}
@@ -207,17 +177,6 @@ export function AdminLoginPage() {
                 {isSubmitting ? 'Autenticando...' : 'Ingresar al Backoffice'}
               </span>
             </button>
-
-            <div className="flex justify-center border-t border-slate-100 pt-2.5">
-              <button
-                type="button"
-                onClick={handleFillDemoCredentials}
-                className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium text-[#0D9488] transition-colors hover:bg-teal-50 hover:text-teal-800"
-              >
-                <KeyRound className="h-3.5 w-3.5" />
-                <span>Cargar credenciales de prueba (Demo)</span>
-              </button>
-            </div>
           </div>
         </form>
       </div>
