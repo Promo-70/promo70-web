@@ -448,6 +448,17 @@ export async function graphqlRequest<
       }
       handleExpiredBackofficeSession()
     }
+    try {
+      const errorPayload = (await response.json()) as GraphQLResponse<TData>
+      if (errorPayload.errors && errorPayload.errors.length > 0) {
+        throw new GraphQLRequestError(errorPayload.errors[0])
+      }
+    } catch (parseErr) {
+      if (parseErr instanceof GraphQLRequestError) {
+        throw parseErr
+      }
+      // Si el cuerpo no es JSON válido con errors[], caemos al error HTTP genérico.
+    }
     throw new GraphQLRequestError({
       message:
         response.status === 401

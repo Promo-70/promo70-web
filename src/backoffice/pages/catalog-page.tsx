@@ -1,4 +1,4 @@
-import { Plus, X } from 'lucide-react'
+import { CheckCircle2, Plus, X } from 'lucide-react'
 import {
   useCallback,
   useEffect,
@@ -310,6 +310,8 @@ export function CatalogPage() {
   const [kitItems, setKitItems] = useState<KitComponentDraft[]>([])
   const [kitError, setKitError] = useState<string | null>(null)
   const [auditNotice, setAuditNotice] = useState<string | null>(null)
+  const [auditNoticeClosing, setAuditNoticeClosing] = useState(false)
+  const auditDismissTimerRef = useRef<number | null>(null)
   const [copiedField, setCopiedField] = useState<'sku' | 'oem' | null>(null)
 
   const handleCopyCode = (field: 'sku' | 'oem', value: string) => {
@@ -323,12 +325,38 @@ export function CatalogPage() {
     }, 1800)
   }
 
+  const dismissAuditNotice = useCallback(() => {
+    if (auditDismissTimerRef.current !== null) {
+      window.clearTimeout(auditDismissTimerRef.current)
+    }
+    setAuditNoticeClosing(true)
+    auditDismissTimerRef.current = window.setTimeout(() => {
+      setAuditNotice(null)
+      setAuditNoticeClosing(false)
+      auditDismissTimerRef.current = null
+    }, 300)
+  }, [])
+
   useEffect(() => {
     if (!auditNotice) {
       return
     }
-    const timer = window.setTimeout(() => setAuditNotice(null), 4500)
-    return () => window.clearTimeout(timer)
+    setAuditNoticeClosing(false)
+    const closeTimer = window.setTimeout(() => {
+      setAuditNoticeClosing(true)
+    }, 5000)
+    const removeTimer = window.setTimeout(() => {
+      setAuditNotice(null)
+      setAuditNoticeClosing(false)
+    }, 5300)
+    return () => {
+      window.clearTimeout(closeTimer)
+      window.clearTimeout(removeTimer)
+      if (auditDismissTimerRef.current !== null) {
+        window.clearTimeout(auditDismissTimerRef.current)
+        auditDismissTimerRef.current = null
+      }
+    }
   }, [auditNotice])
 
   const selectedBackendCategory = useMemo(
@@ -1007,8 +1035,8 @@ export function CatalogPage() {
       resetDraftLinks()
       setAuditNotice(
         editingId
-          ? `Cambios guardados en la API para ${result.mapped.sku} (${user?.email ?? 'sistema'}).`
-          : `Nuevo repuesto ${result.mapped.sku} creado en la API correctamente.`,
+          ? `Repuesto actualizado: ${result.mapped.name} (${result.mapped.sku})`
+          : `Repuesto creado: ${result.mapped.name} (${result.mapped.sku})`,
       )
       setModalOpen(false)
     } catch (err) {
@@ -1081,19 +1109,37 @@ export function CatalogPage() {
 
       {auditNotice && (
         <div
+          key={auditNotice}
           role="status"
-          className="fixed bottom-16 right-4 z-40 flex max-w-md items-center gap-3 rounded-xl border border-[#0D9488]/30 bg-white px-4 py-3 text-xs font-semibold text-slate-800 shadow-lg"
+          className="fixed bottom-16 right-4 z-40 max-w-md overflow-hidden rounded-xl border border-emerald-300 bg-emerald-50 text-xs font-semibold text-emerald-900 shadow-md"
+          style={{
+            animation: auditNoticeClosing
+              ? 'karsys-toast-out 300ms ease-in forwards'
+              : 'karsys-toast-in 320ms cubic-bezier(0.16, 1, 0.3, 1) forwards',
+          }}
         >
-          <span className="h-2 w-2 shrink-0 rounded-full bg-[#0D9488]" />
-          <span className="flex-1">{auditNotice}</span>
-          <button
-            type="button"
-            onClick={() => setAuditNotice(null)}
-            aria-label="Cerrar notificación"
-            className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <style>
+            {
+              '@keyframes karsys-toast-shrink { from { width: 100%; } to { width: 0%; } } @keyframes karsys-toast-in { from { transform: translateX(calc(100% + 1.5rem)); opacity: 0; } to { transform: translateX(0); opacity: 1; } } @keyframes karsys-toast-out { from { transform: translateX(0); opacity: 1; } to { transform: translateX(calc(100% + 1.5rem)); opacity: 0; } }'
+            }
+          </style>
+          <div className="relative flex items-center gap-3 overflow-hidden px-4 py-3">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+            <span className="flex-1">{auditNotice}</span>
+            <button
+              type="button"
+              onClick={dismissAuditNotice}
+              aria-label="Cerrar notificación"
+              className="rounded p-0.5 text-emerald-700 hover:bg-emerald-100 hover:text-emerald-950"
+            >
+              <X className="h-4 w-4" />
+            </button>
+            <div
+              aria-hidden="true"
+              className="absolute bottom-0 left-0 h-1 bg-emerald-500"
+              style={{ animation: 'karsys-toast-shrink 5000ms linear forwards' }}
+            />
+          </div>
         </div>
       )}
 
