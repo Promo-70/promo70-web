@@ -55,7 +55,7 @@ import { inferProductCategory } from '../utils/vehicle-filters'
  */
 export function CatalogPage() {
   const { user, accessToken, bcvRate, currencyMode } = useBackofficeAuth()
-  const { products: contextProducts, upsertProduct } = useBackofficeData()
+  const { upsertProduct } = useBackofficeData()
 
   const [backendProducts, setBackendProducts] = useState<CatalogProduct[] | null>(
     null,
@@ -177,7 +177,7 @@ export function CatalogPage() {
     }
   }, [accessToken])
 
-  const products = backendProducts ?? contextProducts
+  const products = useMemo(() => backendProducts ?? [], [backendProducts])
 
   const canManageCatalog =
     user?.role === 'GESTOR_CATALOGO' || user?.role === 'ADMIN_SISTEMA'
@@ -242,10 +242,10 @@ export function CatalogPage() {
     const headerEl = document.querySelector('header')
     const updateHeights = () => {
       if (headerEl) {
-        setTopbarHeight(headerEl.getBoundingClientRect().height)
+        setTopbarHeight(Math.round(headerEl.getBoundingClientRect().height))
       }
       if (searchEl) {
-        setSearchBarHeight(searchEl.getBoundingClientRect().height)
+        setSearchBarHeight(searchEl.offsetHeight)
       }
     }
     updateHeights()
@@ -489,14 +489,16 @@ export function CatalogPage() {
     resetDraftLinks()
 
     let raw = rawProductsMap[product.id]
-    try {
-      const fresh = await getBackendProduct(product.id, accessToken)
-      if (fresh) {
-        raw = fresh
-        setRawProductsMap((prev) => ({ ...prev, [fresh.id]: fresh }))
+    if (/^\d+$/.test(product.id)) {
+      try {
+        const fresh = await getBackendProduct(product.id, accessToken)
+        if (fresh) {
+          raw = fresh
+          setRawProductsMap((prev) => ({ ...prev, [fresh.id]: fresh }))
+        }
+      } catch {
+        // Si falla la recarga puntual, usa el registro en caché.
       }
-    } catch {
-      // Si falla la recarga puntual, usa el registro en caché.
     }
 
     const mappedProduct = raw ? mapBackendProductToCatalog(raw) : product
@@ -511,6 +513,9 @@ export function CatalogPage() {
 
   const openDetailModal = async (product: CatalogProduct) => {
     setDetailProduct(product)
+    if (!/^\d+$/.test(product.id)) {
+      return
+    }
     try {
       const fresh = await getBackendProduct(product.id, accessToken)
       if (fresh) {
@@ -1082,17 +1087,6 @@ export function CatalogPage() {
         )}
       </div>
 
-      {!loadingCatalog && backendProducts === null && (
-        <div
-          role="status"
-          className="rounded-lg border border-amber-400 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-950"
-        >
-          <strong>Respaldo local activo:</strong> no se recibieron datos del
-          servidor. Las altas o ediciones mostradas bajo este aviso{' '}
-          <strong>no validan persistencia en backend</strong>.
-        </div>
-      )}
-
       {pageError && (
         <HomologatedErrorAlert
           error={{ ...pageError, actionLabel: 'Reintentar' }}
@@ -1185,6 +1179,7 @@ export function CatalogPage() {
         />
 
         <CatalogTable
+          isLoading={loadingCatalog && backendProducts === null}
           paginatedProducts={paginatedProducts}
           rawProductsMap={rawProductsMap}
           bcvRateValue={bcvRate.rate}

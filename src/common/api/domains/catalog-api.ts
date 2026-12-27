@@ -401,10 +401,81 @@ const PRODUCT_FIELDS = `
   }
 `
 
+const PRODUCT_LIST_FIELDS = `
+  id
+  publicId
+  categoryId
+  unitMeasureId
+  taxId
+  oemCode
+  internalSku
+  name
+  description
+  manufacturerId
+  manufacturer {
+    id
+    publicId
+    name
+    isActive
+  }
+  fitmentType
+  priceUsd
+  costUsd
+  qtyAvailable
+  qtyReserved
+  qtyDamaged
+  qtyInCustody
+  isActive
+  category {
+    id
+    name
+    slug
+    determinantVariableName
+  }
+  unitMeasure {
+    id
+    code
+    name
+  }
+  productCompatibilities(take: 10) {
+    id
+    publicId
+    productId
+    carId
+    engineId
+    technicalSourceId
+    determinantVariableValue
+    car {
+      id
+      yearFrom
+      yearTo
+      versionTrim
+      carModel {
+        id
+        name
+        carBrand {
+          id
+          name
+        }
+      }
+      engine {
+        id
+        code
+        displacementL
+      }
+    }
+    engine {
+      id
+      code
+      displacementL
+    }
+  }
+`
+
 const LIST_PRODUCTS_QUERY = `
   query Products($filter: ProductFilter, $skip: Int, $take: Int) {
     products(filter: $filter, skip: $skip, take: $take) {
-      ${PRODUCT_FIELDS}
+      ${PRODUCT_LIST_FIELDS}
     }
   }
 `
@@ -536,6 +607,130 @@ const LIST_ENGINES_QUERY = `
     }
   }
 `
+
+export interface BackendCatalogMasters {
+  categories: BackendProductCategory[]
+  manufacturers: BackendManufacturer[]
+  unitMeasures: BackendUnitMeasure[]
+  technicalSources: BackendTechnicalSource[]
+  cars: BackendCar[]
+  engines: BackendEngine[]
+}
+
+const CATALOG_MASTERS_QUERY = `
+  query CatalogMasters {
+    productCategories(take: 200) {
+      id
+      publicId
+      name
+      slug
+      parentId
+      sortOrder
+      warrantyCoverageDays
+      determinantVariableName
+      isActive
+    }
+    manufacturers(take: 200) {
+      id
+      publicId
+      name
+      isActive
+    }
+    unitMeasures(take: 100) {
+      id
+      code
+      name
+    }
+    technicalSources(take: 200) {
+      id
+      publicId
+      title
+      sourceType
+      isActive
+    }
+    cars(take: 200) {
+      id
+      carModelId
+      engineId
+      yearFrom
+      yearTo
+      versionTrim
+      transmission
+      isActive
+      carModel {
+        id
+        name
+        carBrand {
+          id
+          name
+        }
+      }
+      engine {
+        id
+        code
+        displacementL
+      }
+    }
+    engines(take: 200) {
+      id
+      code
+      displacementL
+      cylinders
+      fuelType
+      aspiration
+      valveTrain
+      manufacturer
+      isActive
+    }
+  }
+`
+
+const CATALOG_MASTERS_CACHE_TTL_MS = 5 * 60 * 1000
+let catalogMastersCache: {
+  data: BackendCatalogMasters
+  expiresAt: number
+} | null = null
+
+/**
+ * Carga los 6 maestros auxiliares del catálogo en 1 sola petición GraphQL con caché en memoria (TTL 5 min).
+ */
+export async function listCatalogMasters(
+  accessToken?: string | null,
+  options?: { forceRefresh?: boolean },
+): Promise<BackendCatalogMasters> {
+  if (
+    !options?.forceRefresh &&
+    catalogMastersCache &&
+    Date.now() < catalogMastersCache.expiresAt
+  ) {
+    return catalogMastersCache.data
+  }
+
+  const raw = await graphqlRequest<{
+    productCategories: BackendProductCategory[]
+    manufacturers: BackendManufacturer[]
+    unitMeasures: BackendUnitMeasure[]
+    technicalSources: BackendTechnicalSource[]
+    cars: BackendCar[]
+    engines: BackendEngine[]
+  }>(CATALOG_MASTERS_QUERY, undefined, { accessToken })
+
+  const data: BackendCatalogMasters = {
+    categories: raw.productCategories,
+    manufacturers: raw.manufacturers,
+    unitMeasures: raw.unitMeasures,
+    technicalSources: raw.technicalSources,
+    cars: raw.cars,
+    engines: raw.engines,
+  }
+
+  catalogMastersCache = {
+    data,
+    expiresAt: Date.now() + CATALOG_MASTERS_CACHE_TTL_MS,
+  }
+
+  return data
+}
 
 const LIST_COMPATIBILITIES_QUERY = `
   query ProductCompatibilities($productId: BigInt!, $skip: Int, $take: Int) {

@@ -4,13 +4,8 @@ import {
   createProductCompatibility,
   createProductEquivalence,
   getBackendProduct,
-  listBackendCars,
-  listBackendCategories,
-  listBackendEngines,
-  listBackendManufacturers,
   listBackendProducts,
-  listBackendTechnicalSources,
-  listBackendUnitMeasures,
+  listCatalogMasters,
   listProductAlternateCodes,
   listProductCompatibilities,
   listProductEquivalences,
@@ -215,34 +210,24 @@ export function mapBackendProductToCatalog(
  */
 export async function loadCatalogBootstrap(
   accessToken?: string | null,
+  options?: { forceRefreshMasters?: boolean },
 ): Promise<CatalogBootstrapData> {
-  const [
-    rawProducts,
-    categories,
-    manufacturers,
-    unitMeasures,
-    technicalSources,
-    cars,
-    engines,
-  ] = await Promise.all([
+  const [rawProducts, masters] = await Promise.all([
     listBackendProducts({ take: 200 }, accessToken),
-    listBackendCategories(accessToken),
-    listBackendManufacturers(accessToken),
-    listBackendUnitMeasures(accessToken),
-    listBackendTechnicalSources(accessToken),
-    listBackendCars(accessToken),
-    listBackendEngines(accessToken),
+    listCatalogMasters(accessToken, {
+      forceRefresh: options?.forceRefreshMasters,
+    }),
   ])
 
   return {
     products: rawProducts.map(mapBackendProductToCatalog),
     rawProducts,
-    categories,
-    manufacturers,
-    unitMeasures,
-    technicalSources,
-    cars,
-    engines,
+    categories: masters.categories,
+    manufacturers: masters.manufacturers,
+    unitMeasures: masters.unitMeasures,
+    technicalSources: masters.technicalSources,
+    cars: masters.cars,
+    engines: masters.engines,
   }
 }
 
