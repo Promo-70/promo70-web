@@ -1,14 +1,10 @@
 import {
+  AlertTriangle,
   ArrowLeftRight,
   CheckCircle2,
-  ClipboardList,
   History,
-  PackagePlus,
-  Plus,
   Search,
   Sliders,
-  Sparkles,
-  Trash2,
   X,
 } from 'lucide-react'
 import { useMemo, useState, type FormEvent } from 'react'
@@ -17,16 +13,15 @@ import type { AppError } from '../../common/types/operational'
 import { generateUuidV7 } from '../../common/utils/uuid'
 import { useBackofficeAuth } from '../components/backoffice-auth-store'
 import { useBackofficeData } from '../components/backoffice-data-store'
+import { PurchaseReceptionPanel } from '../components/inventory/purchase-reception-panel'
 import {
   ProductCombobox,
   type ProductComboboxOption,
 } from '../components/product-combobox'
 import {
   INITIAL_ADJUSTMENT_HISTORY,
-  INITIAL_RECEPTION_HISTORY,
   INITIAL_TRANSFER_HISTORY,
   type AdjustmentHistoryRecord,
-  type ReceptionHistoryRecord,
   type TransferHistoryRecord,
 } from '../data/mock-inventory-system'
 import type { InventoryStockRow } from '../types/inventory-system'
@@ -357,7 +352,6 @@ export function InventoryMovementsPage() {
     stockRows,
     purchaseOrders,
     upsertProduct,
-    receivePurchaseOrder,
     transferStock,
     adjustStock,
   } = useBackofficeData()
@@ -444,23 +438,12 @@ export function InventoryMovementsPage() {
     ]
   }, [purchaseOrders])
 
-  // Tab 1: Recepción de Compras
-  const [poNumber, setPoNumber] = useState(
-    () => receivableOrders[0]?.poNumber ?? 'OC-2026-0092',
-  )
-  const [supplierInvoice, setSupplierInvoice] = useState('')
-  const [receptionItems, setReceptionItems] = useState<ReceptionLineItem[]>(
-    () =>
-      buildInitialPoItems(
-        receivableOrders[0]?.poNumber ?? 'OC-2026-0092',
-        stockRows,
-      ),
-  )
-  const [receptionHistory, setReceptionHistory] = useState<
-    ReceptionHistoryRecord[]
-  >(() => [...INITIAL_RECEPTION_HISTORY])
-  const [receptionFilter, setReceptionFilter] = useState<HistoryFilterState>(
-    INITIAL_FILTER_STATE,
+  // Tab 1 (legacy): estado solo para mantener quick-create de compatibilidad
+  const [, setReceptionItems] = useState<ReceptionLineItem[]>(() =>
+    buildInitialPoItems(
+      receivableOrders[0]?.poNumber ?? 'OC-2026-0092',
+      stockRows,
+    ),
   )
 
   // Modal: Alta Rápida en Catálogo
@@ -504,18 +487,6 @@ export function InventoryMovementsPage() {
     INITIAL_FILTER_STATE,
   )
 
-  const paginatedReceptions = useMemo(
-    () =>
-      filterAndPaginateHistory(
-        receptionHistory,
-        receptionFilter,
-        todayIso,
-        (rec) =>
-          `${rec.poNumber} ${rec.supplierInvoice} ${rec.responsible} ${rec.displayDate}`,
-      ),
-    [receptionHistory, receptionFilter, todayIso],
-  )
-
   const paginatedTransfers = useMemo(
     () =>
       filterAndPaginateHistory(
@@ -539,54 +510,6 @@ export function InventoryMovementsPage() {
       ),
     [adjustmentHistory, adjustmentFilter, todayIso],
   )
-
-  const handlePoChange = (nextPo: string) => {
-    setPoNumber(nextPo)
-    setError(null)
-    setReceptionItems(buildInitialPoItems(nextPo, stockRows))
-  }
-
-  const handleAddEmptyReceptionRow = () => {
-    setError(null)
-    setReceptionItems((prev) => [
-      ...prev,
-      {
-        id: generateUuidV7(),
-        code: '',
-        location: WAREHOUSE_LOCATIONS[0],
-        orderedQty: 0,
-        receivedQty: '1',
-      },
-    ])
-  }
-
-  const handleSelectRowProduct = (rowId: string, code: string) => {
-    const opt = optionByCode.get(code)
-    setReceptionItems((prev) =>
-      prev.map((item) =>
-        item.id === rowId
-          ? {
-              ...item,
-              code,
-              location: opt?.location ?? item.location,
-            }
-          : item,
-      ),
-    )
-  }
-
-  const handleUpdateReceptionItem = (
-    id: string,
-    patch: Partial<Pick<ReceptionLineItem, 'receivedQty' | 'location'>>,
-  ) => {
-    setReceptionItems((prev) =>
-      prev.map((item) => (item.id === id ? { ...item, ...patch } : item)),
-    )
-  }
-
-  const handleRemoveReceptionItem = (id: string) => {
-    setReceptionItems((prev) => prev.filter((item) => item.id !== id))
-  }
 
   const openQuickCreateModal = (
     prefillText = '',
@@ -699,98 +622,6 @@ export function InventoryMovementsPage() {
           : ''
       }.`,
     )
-  }
-
-  const totalReceptionUnits = useMemo(
-    () =>
-      receptionItems.reduce(
-        (acc, item) => acc + Math.max(0, Number(item.receivedQty) || 0),
-        0,
-      ),
-    [receptionItems],
-  )
-
-  const handleReceptionSubmit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    if (!supplierInvoice.trim()) {
-      setError({
-        code: 'VAL-001',
-        title: 'Factura/Guía requerida',
-        message: 'Ingresa el número de factura o guía del proveedor.',
-        severity: 'warning',
-      })
-      return
-    }
-    if (receptionItems.length === 0) {
-      setError({
-        code: 'VAL-002',
-        title: 'Planilla sin repuestos',
-        message:
-          'Agrega al menos un repuesto a la planilla antes de confirmar la recepción.',
-        severity: 'warning',
-      })
-      return
-    }
-    const missingCode = receptionItems.some((item) => !item.code)
-    if (missingCode) {
-      setError({
-        code: 'VAL-003',
-        title: 'Repuesto sin seleccionar',
-        message:
-          'Selecciona un repuesto en todas las filas de la planilla o elimina las filas vacías.',
-        severity: 'warning',
-      })
-      return
-    }
-    const invalidQty = receptionItems.some(
-      (item) =>
-        !Number.isFinite(Number(item.receivedQty)) ||
-        Number(item.receivedQty) <= 0,
-    )
-    if (invalidQty) {
-      setError({
-        code: 'VAL-004',
-        title: 'Cantidad inválida',
-        message:
-          'Todas las filas deben tener una cantidad recibida mayor a 0.',
-        severity: 'warning',
-      })
-      return
-    }
-
-    setError(null)
-    const invoiceTrimmed = supplierInvoice.trim()
-    const { isoDate, displayDate } = createTimestampInfo()
-
-    for (const item of receptionItems) {
-      receivePurchaseOrder({
-        poNumber,
-        supplierInvoice: invoiceTrimmed,
-        sku: item.code,
-        qty: Number(item.receivedQty),
-        location: item.location,
-      })
-    }
-
-    setReceptionHistory((prev) => [
-      {
-        id: generateUuidV7(),
-        isoDate,
-        displayDate,
-        poNumber,
-        supplierInvoice: invoiceTrimmed,
-        itemsCount: receptionItems.length,
-        totalUnits: totalReceptionUnits,
-        responsible: responsibleLabel,
-      },
-      ...prev,
-    ])
-    setReceptionFilter((prev) => ({ ...prev, page: 1 }))
-
-    setNotice(
-      `Recepción confirmada para ${poNumber} (${receptionItems.length} ítems · +${totalReceptionUnits} uds ingresadas al inventario).`,
-    )
-    setSupplierInvoice('')
   }
 
   const selectedTransferOption = optionByCode.get(transferCode) ?? null
@@ -916,7 +747,7 @@ export function InventoryMovementsPage() {
   }
 
   return (
-    <div className="mx-auto max-w-screen-2xl space-y-5">
+    <div className="w-full space-y-5 pb-12">
       {/* Cabecera */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 border-l-4 border-l-[#7A1622] bg-white p-5 shadow-sm">
         <div>
@@ -989,297 +820,27 @@ export function InventoryMovementsPage() {
         </div>
       )}
 
-      {/* Pestaña 1: Recepción de Compras */}
-      {activeTab === 'RECEPCION' && (
-        <div className="space-y-5">
-          <form
-            onSubmit={handleReceptionSubmit}
-            className="space-y-5 rounded-xl border border-slate-200 bg-white p-6 shadow-sm"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <PackagePlus className="h-4 w-4 text-[#7A1622]" />
-                <h2 className="text-sm font-bold text-slate-900">
-                  Acta de Recepción por Orden de Compra
-                </h2>
-              </div>
-              <span className="rounded-full bg-slate-100 px-3 py-1 text-[11px] font-semibold text-slate-600">
-                {receptionItems.length} ítems · {totalReceptionUnits} uds a
-                ingresar
-              </span>
-            </div>
-
-            <div className="grid gap-3 text-xs sm:grid-cols-2">
-              <label className="block space-y-1">
-                <span className="font-semibold text-slate-700">
-                  Orden de Compra
-                </span>
-                <select
-                  value={poNumber}
-                  onChange={(e) => handlePoChange(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900"
-                >
-                  {receivableOrders.map((po) => (
-                    <option key={po.id} value={po.poNumber}>
-                      {po.poNumber} — {po.supplierName}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="block space-y-1">
-                <span className="font-semibold text-slate-700">
-                  Nro. Factura / Guía Proveedor *
-                </span>
-                <input
-                  type="text"
-                  value={supplierInvoice}
-                  onChange={(e) => setSupplierInvoice(e.target.value)}
-                  placeholder="Ej. FAC-PROV-8842"
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900"
-                />
-              </label>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-4">
-              <div className="flex items-center gap-2">
-                <ClipboardList className="h-4 w-4 text-[#0D9488]" />
-                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
-                  Ítems de la Orden de Compra
-                </h3>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleAddEmptyReceptionRow}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#7A1622] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#61111B]"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>+ Agregar repuesto</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => openQuickCreateModal('', null)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#0D9488] bg-white px-3 py-1.5 text-xs font-semibold text-[#0D9488] transition-colors hover:bg-[#0D9488]/10"
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  <span>+ Crear repuesto nuevo</span>
-                </button>
-              </div>
-            </div>
-
-            <div className="max-h-[340px] overflow-x-auto overflow-y-auto rounded-xl border border-slate-100">
-              <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
-                <thead className="sticky top-0 z-10 bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                  <tr>
-                    <th className="min-w-[290px] px-3.5 py-2.5">
-                      Código y Repuesto
-                    </th>
-                    <th className="min-w-[240px] px-3.5 py-2.5">
-                      Ubicación física destino
-                    </th>
-                    <th className="px-3.5 py-2.5 text-right">
-                      Cantidad Pedida
-                    </th>
-                    <th className="px-3.5 py-2.5 text-right">
-                      Cantidad Recibida
-                    </th>
-                    <th className="px-3.5 py-2.5 text-center">Quitar</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 bg-white">
-                  {receptionItems.length === 0 ? (
-                    <tr>
-                      <td
-                        colSpan={5}
-                        className="px-4 py-8 text-center text-xs text-slate-500"
-                      >
-                        No hay repuestos en esta planilla. Usa{' '}
-                        <span className="font-semibold text-slate-700">
-                          + Agregar repuesto
-                        </span>{' '}
-                        o{' '}
-                        <span className="font-semibold text-[#0D9488]">
-                          + Crear repuesto nuevo
-                        </span>
-                        .
-                      </td>
-                    </tr>
-                  ) : (
-                    receptionItems.map((item) => (
-                      <tr key={item.id} className="hover:bg-slate-50/70">
-                        <td className="px-3.5 py-2.5">
-                          <ProductCombobox
-                            compact
-                            options={productOptions}
-                            value={item.code}
-                            onChange={(code) =>
-                              handleSelectRowProduct(item.id, code)
-                            }
-                            onQuickCreate={(prefill) =>
-                              openQuickCreateModal(prefill, item.id)
-                            }
-                            ariaLabel="Buscar repuesto en planilla de recepción"
-                          />
-                        </td>
-                        <td className="px-3.5 py-2.5">
-                          <select
-                            aria-label={`Ubicación destino para ${item.code || 'nueva fila'}`}
-                            value={item.location}
-                            onChange={(e) =>
-                              handleUpdateReceptionItem(item.id, {
-                                location: e.target.value,
-                              })
-                            }
-                            className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
-                          >
-                            {WAREHOUSE_LOCATIONS.map((loc) => (
-                              <option key={loc} value={loc}>
-                                {loc}
-                              </option>
-                            ))}
-                          </select>
-                        </td>
-                        <td className="px-3.5 py-2.5 text-right">
-                          <span className="inline-flex rounded-full bg-slate-100 px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-slate-700">
-                            {item.orderedQty}
-                          </span>
-                        </td>
-                        <td className="px-3.5 py-2.5 text-right">
-                          <input
-                            type="number"
-                            min="1"
-                            aria-label={`Cantidad recibida para ${item.code || 'nueva fila'}`}
-                            value={item.receivedQty}
-                            onChange={(e) =>
-                              handleUpdateReceptionItem(item.id, {
-                                receivedQty: e.target.value,
-                              })
-                            }
-                            className="w-24 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-right font-mono text-xs font-semibold tabular-nums text-slate-900"
-                          />
-                        </td>
-                        <td className="px-3.5 py-2.5 text-center">
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveReceptionItem(item.id)}
-                            aria-label="Quitar fila de la planilla"
-                            className="inline-flex rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-              <p className="text-xs text-slate-500">
-                Al confirmar, las cantidades recibidas se sumarán al inventario
-                en la ubicación indicada.
-              </p>
-              <button
-                type="submit"
-                className="rounded-lg bg-[#7A1622] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#61111B]"
-              >
-                Confirmar Recepción de Mercancía
-              </button>
-            </div>
-          </form>
-
-          {/* Historial inferior: Últimas Recepciones Registradas */}
-          <section className="flex flex-col rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-            <div className="mb-3 flex items-center gap-2">
-              <History className="h-4 w-4 text-[#0D9488]" />
-              <h2 className="text-sm font-bold text-slate-900">
-                Últimas Recepciones Registradas
-              </h2>
-            </div>
-
-            <HistoryToolbar
-              filter={receptionFilter}
-              onChange={(patch) =>
-                setReceptionFilter((prev) => ({ ...prev, ...patch }))
-              }
-            />
-
-            <div className="max-h-[380px] overflow-x-auto overflow-y-auto rounded-xl border border-slate-100">
-              <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
-                <thead className="sticky top-0 z-10 bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                  <tr>
-                    <th className="px-3.5 py-2.5">Fecha</th>
-                    <th className="px-3.5 py-2.5">N° Orden</th>
-                    <th className="px-3.5 py-2.5">Factura Proveedor</th>
-                    <th className="px-3.5 py-2.5 text-right">
-                      Total Ítems / Unidades
-                    </th>
-                    <th className="px-3.5 py-2.5">Responsable</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 bg-white">
-                  {paginatedReceptions.rows.length === 0 ? (
-                    <tr>
-                      <td
-                        colSpan={5}
-                        className="px-4 py-8 text-center text-xs text-slate-500"
-                      >
-                        No hay recepciones que coincidan con el filtro aplicado.
-                      </td>
-                    </tr>
-                  ) : (
-                    paginatedReceptions.rows.map((rec) => (
-                      <tr key={rec.id} className="hover:bg-slate-50/70">
-                        <td className="px-3.5 py-2.5 font-mono text-[11px] text-slate-600">
-                          {rec.displayDate}
-                        </td>
-                        <td className="px-3.5 py-2.5 font-mono font-bold text-[#7A1622]">
-                          {rec.poNumber}
-                        </td>
-                        <td className="px-3.5 py-2.5 font-medium text-slate-800">
-                          {rec.supplierInvoice}
-                        </td>
-                        <td className="px-3.5 py-2.5 text-right font-semibold tabular-nums text-slate-900">
-                          {rec.itemsCount} ítems · +{rec.totalUnits} uds
-                        </td>
-                        <td className="px-3.5 py-2.5 text-slate-600">
-                          {rec.responsible}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-
-            <HistoryPaginationFooter
-              startIdx={paginatedReceptions.startIdx}
-              endIdx={paginatedReceptions.endIdx}
-              totalCount={paginatedReceptions.totalCount}
-              currentPage={paginatedReceptions.currentPage}
-              totalPages={paginatedReceptions.totalPages}
-              pageSize={receptionFilter.pageSize}
-              onPageChange={(page) =>
-                setReceptionFilter((prev) => ({ ...prev, page }))
-              }
-              onPageSizeChange={(pageSize) =>
-                setReceptionFilter((prev) => ({ ...prev, pageSize, page: 1 }))
-              }
-            />
-          </section>
-        </div>
-      )}
+      {/* Pestaña 1: Recepción de Compras (conectada al servidor GraphQL) */}
+      {activeTab === 'RECEPCION' && <PurchaseReceptionPanel />}
 
       {/* Pestaña 2: Transferencias entre Almacenes */}
       {activeTab === 'TRANSFERENCIA' && (
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+        <div className="space-y-4">
+          <div
+            role="status"
+            className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900"
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+            <span>
+              <strong>Datos locales de demostración:</strong> esta sección aún
+              no está conectada al servidor. Los traslados registrados aquí no
+              afectan el inventario real.
+            </span>
+          </div>
+          <div className="space-y-5">
           <form
             onSubmit={handleTransferSubmit}
-            className="space-y-4 rounded-xl border border-slate-200 bg-white p-6 shadow-sm lg:col-span-5"
+            className="space-y-4 rounded-xl border border-slate-200 bg-white p-6 shadow-sm"
           >
             <div className="flex items-center gap-2">
               <ArrowLeftRight className="h-4 w-4 text-[#0D9488]" />
@@ -1370,7 +931,7 @@ export function InventoryMovementsPage() {
             </button>
           </form>
 
-          <section className="flex flex-col rounded-xl border border-slate-200 bg-white p-6 shadow-sm lg:col-span-7">
+          <section className="flex flex-col rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
             <div className="mb-3 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <History className="h-4 w-4 text-[#0D9488]" />
@@ -1456,15 +1017,28 @@ export function InventoryMovementsPage() {
               }
             />
           </section>
+          </div>
         </div>
       )}
 
       {/* Pestaña 3: Ajustes de Inventario */}
       {activeTab === 'AJUSTE' && (
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+        <div className="space-y-4">
+          <div
+            role="status"
+            className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900"
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+            <span>
+              <strong>Datos locales de demostración:</strong> esta sección aún
+              no está conectada al servidor. Los ajustes registrados aquí no
+              afectan el inventario real.
+            </span>
+          </div>
+          <div className="space-y-5">
           <form
             onSubmit={handleAdjustmentSubmit}
-            className="space-y-4 rounded-xl border border-slate-200 bg-white p-6 shadow-sm lg:col-span-5"
+            className="space-y-4 rounded-xl border border-slate-200 bg-white p-6 shadow-sm"
           >
             <div className="flex items-center gap-2">
               <Sliders className="h-4 w-4 text-[#7A1622]" />
@@ -1566,7 +1140,7 @@ export function InventoryMovementsPage() {
             </button>
           </form>
 
-          <section className="flex flex-col rounded-xl border border-slate-200 bg-white p-6 shadow-sm lg:col-span-7">
+          <section className="flex flex-col rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
             <div className="mb-3 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <History className="h-4 w-4 text-[#0D9488]" />
@@ -1667,6 +1241,7 @@ export function InventoryMovementsPage() {
               }
             />
           </section>
+          </div>
         </div>
       )}
 
