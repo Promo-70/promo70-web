@@ -368,7 +368,7 @@ export function CatalogProductModal({
                           setManufacturerDropdownOpen(true)
                         }
                       }}
-                      placeholder="Buscar o crear fabricante..."
+                      placeholder="Buscar marca..."
                       className={`w-full rounded-lg border bg-white py-2 pl-8 pr-3 text-sm text-slate-900 focus:outline-none ${getFieldBorderClass('manufacturerId')}`}
                     />
                   </div>

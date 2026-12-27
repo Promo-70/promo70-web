@@ -404,10 +404,48 @@ export function toHomologatedAppError(
   }
 }
 
+const inflightQueries = new Map<string, Promise<unknown>>()
+
+function isReadOnlyQuery(query: string): boolean {
+  return !/^\s*mutation\b/i.test(query)
+}
+
 /**
  * Ejecuta una consulta o mutación GraphQL contra /graphql usando fetch tipado en TypeScript estricto.
+ * Deduplica automáticamente queries de solo lectura idénticas en vuelo (p. ej. StrictMode o componentes hermanos).
  */
 export async function graphqlRequest<
+  TData,
+  TVariables extends Record<string, unknown> = Record<string, never>,
+>(
+  query: string,
+  variables?: TVariables,
+  options?: GraphQLRequestOptions,
+): Promise<TData> {
+  const canDedupe =
+    isReadOnlyQuery(query) && !options?.signal && !options?.skipAuthRefresh
+
+  if (canDedupe) {
+    const key = `${options?.accessToken ?? ''}|${query}|${JSON.stringify(variables ?? {})}`
+    const existing = inflightQueries.get(key)
+    if (existing) {
+      return existing as Promise<TData>
+    }
+    const promise = executeGraphqlRequest<TData, TVariables>(
+      query,
+      variables,
+      options,
+    ).finally(() => {
+      inflightQueries.delete(key)
+    })
+    inflightQueries.set(key, promise)
+    return promise
+  }
+
+  return executeGraphqlRequest<TData, TVariables>(query, variables, options)
+}
+
+async function executeGraphqlRequest<
   TData,
   TVariables extends Record<string, unknown> = Record<string, never>,
 >(

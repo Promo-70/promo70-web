@@ -77,6 +77,24 @@ export interface CatalogCompatibilitySectionProps {
   onRemoveDraftCompatibility: (index: number) => void
 }
 
+const POSITION_SUGGESTIONS: ReadonlyArray<string> = [
+  'Delantero',
+  'Trasero',
+  'Izquierdo',
+  'Derecho',
+  'Delantero izquierdo',
+  'Delantero derecho',
+  'Trasero izquierdo',
+  'Trasero derecho',
+]
+
+function isPositionDeterminant(name?: string | null): boolean {
+  if (!name) {
+    return false
+  }
+  return /posici[oó]n/i.test(name)
+}
+
 /**
  * Sección 2 del modal de producto: Códigos alternos y Compatibilidad vehicular.
  */
@@ -384,6 +402,13 @@ export function CatalogCompatibilitySection({
                               </select>
                               <input
                                 type="text"
+                                list={
+                                  isPositionDeterminant(
+                                    selectedBackendCategory?.determinantVariableName,
+                                  )
+                                    ? 'catalog-position-suggestions'
+                                    : undefined
+                                }
                                 value={editCompatDeterminantValue}
                                 onChange={(e) =>
                                   setEditCompatDeterminantValue(e.target.value)
@@ -594,6 +619,13 @@ export function CatalogCompatibilitySection({
                     </span>
                     <input
                       type="text"
+                      list={
+                        isPositionDeterminant(
+                          selectedBackendCategory?.determinantVariableName,
+                        )
+                          ? 'catalog-position-suggestions'
+                          : undefined
+                      }
                       value={compatDeterminantValue}
                       onFocus={() => clearFieldError('compatDeterminantValue')}
                       onChange={(e) => {
@@ -607,6 +639,15 @@ export function CatalogCompatibilitySection({
                       <p className="text-[11px] font-medium text-red-600">
                         {fieldErrors.compatDeterminantValue}
                       </p>
+                    )}
+                    {isPositionDeterminant(
+                      selectedBackendCategory?.determinantVariableName,
+                    ) && (
+                      <datalist id="catalog-position-suggestions">
+                        {POSITION_SUGGESTIONS.map((option) => (
+                          <option key={option} value={option} />
+                        ))}
+                      </datalist>
                     )}
                   </label>
                 )}

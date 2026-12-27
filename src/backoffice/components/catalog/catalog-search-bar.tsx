@@ -102,7 +102,7 @@ export function CatalogSearchBar({
     <div
       ref={wrapperRef}
       style={{ top: `${topbarHeight}px` }}
-      className="sticky top-16 z-20 -mx-1 bg-slate-50 px-1 pb-3 pt-3"
+      className="sticky z-30 -mx-4 bg-slate-50 px-4 pb-3 pt-3 shadow-[0_-24px_0_0_#f8fafc] sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8"
     >
       <div className="relative rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm">
         <div className="flex flex-wrap items-center gap-2">
