@@ -284,6 +284,12 @@ export function PurchaseOrderCreatePage() {
     [suppliers, supplierId],
   )
 
+  const selectedCurrency = useMemo(
+    () => currencies.find((c) => c.id === currencyId) ?? null,
+    [currencies, currencyId],
+  )
+  const selectedCurrencyCode = selectedCurrency?.code ?? 'USD'
+
   const supplierOptions = useMemo<SearchableComboboxOption[]>(
     () =>
       suppliers.map((sup) => {
@@ -547,16 +553,17 @@ export function PurchaseOrderCreatePage() {
 
   return (
     <div className="w-full space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={() => navigate('/admin/inventario/compras')}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-sm transition-colors hover:bg-slate-50"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            <span>Volver</span>
-          </button>
+      <div className="space-y-2">
+        <button
+          type="button"
+          onClick={() => navigate('/admin/inventario/compras')}
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 transition-colors hover:text-[#7A1622]"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          <span>Volver a Compras</span>
+        </button>
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
               Nueva Orden de Compra
@@ -566,11 +573,12 @@ export function PurchaseOrderCreatePage() {
               pendiente de aprobación antes de mover inventario.
             </p>
           </div>
-        </div>
 
-        <span className="rounded-full bg-slate-200/80 px-3 py-1 text-xs font-semibold text-slate-700">
-          {totals.itemsCount} ítems · {totals.totalUnits} uds
-        </span>
+          <span className="rounded-full bg-slate-200/80 px-3 py-1 text-xs font-semibold text-slate-700">
+            {totals.itemsCount} {totals.itemsCount === 1 ? 'ítem' : 'ítems'} ·{' '}
+            {totals.totalUnits} {totals.totalUnits === 1 ? 'ud' : 'uds'}
+          </span>
+        </div>
       </div>
 
       {isLoadingData ? (
@@ -755,7 +763,7 @@ export function PurchaseOrderCreatePage() {
                   <th className="w-[50%] px-3 py-2">Repuesto</th>
                   <th className="w-[14%] px-3 py-2 text-right">Cantidad</th>
                   <th className="w-[16%] px-3 py-2 text-right">
-                    Costo Unit. (USD)
+                    Costo Unit. ({selectedCurrencyCode})
                   </th>
                   <th className="w-[13%] px-3 py-2 text-right">Subtotal</th>
                   <th className="w-[7%] px-2 py-2 text-center">Quitar</th>
