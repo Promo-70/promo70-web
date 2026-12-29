@@ -116,7 +116,7 @@ export function SystemAuditPage() {
   return (
     <div className="mx-auto max-w-screen-2xl space-y-5">
       {/* Cabecera */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 border-l-4 border-l-[#7A1622] bg-white p-5 shadow-sm">
+         <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
             Configuración, Usuarios y Auditoría
