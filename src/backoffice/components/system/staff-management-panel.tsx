@@ -1,5 +1,7 @@
 import {
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   KeyRound,
   Loader2,
   RefreshCw,
@@ -36,7 +38,13 @@ import {
 import { toHomologatedAppError } from '../../../common/api/graphql-client'
 import { HomologatedErrorAlert } from '../../../common/components/homologated-error-alert'
 import type { AppError } from '../../../common/types/operational'
+import { createPortal } from 'react-dom'
 import { useBackofficeAuth } from '../backoffice-auth-store'
+import {
+  getFriendlyPermissionLabel,
+  getModuleLabel,
+  getPermissionSearchText,
+} from './permission-labels'
 
 type StatusFilter = 'TODOS' | 'ACTIVOS' | 'DESACTIVADOS'
 
@@ -90,7 +98,8 @@ export function StaffManagementPanel() {
   const [permissionsTargetCode, setPermissionsTargetCode] = useState<
     string | null
   >(null)
-  const [permChangeReason, setPermChangeReason] = useState('')
+  const [permissionSearch, setPermissionSearch] = useState('')
+  const [expandedModules, setExpandedModules] = useState<string[]>([])
   const [permChangeError, setPermChangeError] = useState<AppError | null>(null)
   const [updatingPermCode, setUpdatingPermCode] = useState<string | null>(null)
 
@@ -249,15 +258,26 @@ export function StaffManagementPanel() {
     filteredUsers.length === 0 ? 0 : (safePage - 1) * USERS_PAGE_SIZE + 1
   const pageEndIdx = Math.min(safePage * USERS_PAGE_SIZE, filteredUsers.length)
 
-  const permissionsByModule = useMemo(() => {
+  const filteredPermissionsByModule = useMemo(() => {
+    const query = permissionSearch.trim().toLowerCase()
     const map = new Map<string, BackendPermission[]>()
     for (const perm of permissions) {
+      if (
+        query &&
+        !getPermissionSearchText(perm.code, perm.module, perm.description).includes(
+          query,
+        )
+      ) {
+        continue
+      }
       const list = map.get(perm.module) ?? []
       list.push(perm)
       map.set(perm.module, list)
     }
-    return Array.from(map.entries()).sort(([a], [b]) => a.localeCompare(b))
-  }, [permissions])
+    return Array.from(map.entries()).sort(([a], [b]) =>
+      getModuleLabel(a).localeCompare(getModuleLabel(b), 'es'),
+    )
+  }, [permissions, permissionSearch])
 
   const activeRoleCodes = useMemo(
     () => roles.filter((r) => r.isActive),
@@ -461,8 +481,17 @@ export function StaffManagementPanel() {
 
   const openPermissionsModal = (role: BackendRole) => {
     setPermissionsTargetCode(role.code)
-    setPermChangeReason('')
+    setPermissionSearch('')
+    setExpandedModules([])
     setPermChangeError(null)
+  }
+
+  const toggleModuleExpanded = (moduleKey: string) => {
+    setExpandedModules((prev) =>
+      prev.includes(moduleKey)
+        ? prev.filter((item) => item !== moduleKey)
+        : [...prev, moduleKey],
+    )
   }
 
   const handleToggleRolePermission = async (
@@ -479,7 +508,6 @@ export function StaffManagementPanel() {
         await revokePermission({
           roleCode,
           permissionCode,
-          reason: permChangeReason,
           accessToken,
         })
         setRoles((prev) =>
@@ -494,12 +522,11 @@ export function StaffManagementPanel() {
               : role,
           ),
         )
-        showToast(`Permiso retirado del rol ${roleCode}.`)
+        showToast('Permiso retirado correctamente.')
       } else {
         const created = await grantPermission({
           roleCode,
           permissionCode,
-          reason: permChangeReason,
           accessToken,
         })
         setRoles((prev) =>
@@ -512,7 +539,7 @@ export function StaffManagementPanel() {
               : role,
           ),
         )
-        showToast(`Permiso otorgado al rol ${roleCode}.`)
+        showToast('Permiso otorgado correctamente.')
       }
     } catch (err) {
       setPermChangeError(
@@ -853,7 +880,7 @@ export function StaffManagementPanel() {
       </section>
 
       {/* Modal: Crear usuario */}
-      {createOpen && (
+      {createOpen && createPortal(
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-[1px]">
           <form
             onSubmit={handleCreateUser}
@@ -970,11 +997,12 @@ export function StaffManagementPanel() {
               </button>
             </div>
           </form>
-        </div>
+        </div>,
+        document.body,
       )}
 
       {/* Modal: Activar / Desactivar usuario */}
-      {toggleTarget && (
+      {toggleTarget && createPortal(
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-[1px]">
           <form
             onSubmit={handleConfirmToggleActive}
@@ -1050,11 +1078,12 @@ export function StaffManagementPanel() {
               </button>
             </div>
           </form>
-        </div>
+        </div>,
+        document.body,
       )}
 
       {/* Modal: Asignar / Quitar roles a usuario */}
-      {rolesTarget && (
+      {rolesTarget && createPortal(
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-[1px]">
           <div className="w-full max-w-lg space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
             <div className="flex items-start justify-between gap-2">
@@ -1143,129 +1172,170 @@ export function StaffManagementPanel() {
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
 
       {/* Modal: Gestionar permisos de un rol */}
-      {selectedRoleForPermissions && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-[1px]">
-          <div className="flex max-h-[85vh] w-full max-w-2xl flex-col space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <h3 className="text-base font-bold text-slate-900">
-                  Permisos de {selectedRoleForPermissions.name}
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Los cambios se aplican inmediatamente para los usuarios con
-                  este rol.
-                </p>
+      {selectedRoleForPermissions &&
+        createPortal(
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[1px]">
+            <div className="flex max-h-[85vh] w-full max-w-2xl flex-col space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    Permisos de {selectedRoleForPermissions.name}
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Los cambios se aplican de inmediato para los usuarios con
+                    este rol.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPermissionsTargetCode(null)}
+                  aria-label="Cerrar"
+                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setPermissionsTargetCode(null)}
-                aria-label="Cerrar"
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
 
-            {permChangeError && (
-              <HomologatedErrorAlert
-                error={permChangeError}
-                onDismiss={() => setPermChangeError(null)}
-              />
-            )}
-
-            <label className="block space-y-1 text-xs">
-              <span className="font-semibold text-slate-700">
-                Motivo del cambio (opcional)
-              </span>
-              <input
-                type="text"
-                value={permChangeReason}
-                onChange={(e) => setPermChangeReason(e.target.value)}
-                placeholder="Ej. Actualización de responsabilidades del puesto"
-                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900 outline-none focus:border-[#7A1622]"
-              />
-            </label>
-
-            <div className="flex-1 space-y-4 overflow-y-auto pr-1">
-              {permissionsByModule.length === 0 ? (
-                <p className="py-6 text-center text-xs text-slate-500">
-                  No hay permisos registrados en el servidor.
-                </p>
-              ) : (
-                permissionsByModule.map(([moduleName, modulePerms]) => (
-                  <div
-                    key={moduleName}
-                    className="rounded-xl border border-slate-200 bg-slate-50/70 p-3"
-                  >
-                    <h4 className="mb-2 text-xs font-bold capitalize text-slate-800">
-                      {moduleName}
-                    </h4>
-                    <div className="space-y-1.5">
-                      {modulePerms.map((perm) => {
-                        const checked =
-                          selectedRoleForPermissions.rolePermissions.some(
-                            (rp) => rp.permission.code === perm.code,
-                          )
-                        const busy = updatingPermCode === perm.code
-                        return (
-                          <label
-                            key={perm.id}
-                            className="flex cursor-pointer items-start justify-between gap-3 rounded-lg bg-white px-3 py-2 text-xs shadow-sm"
-                          >
-                            <div className="flex items-start gap-2.5">
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                disabled={busy}
-                                onChange={() =>
-                                  void handleToggleRolePermission(
-                                    selectedRoleForPermissions.code,
-                                    perm.code,
-                                    checked,
-                                  )
-                                }
-                                className="mt-0.5 rounded border-slate-300 text-[#7A1622] focus:ring-[#7A1622]"
-                              />
-                              <div>
-                                <p className="font-medium text-slate-900">
-                                  {perm.description || perm.code}
-                                </p>
-                                <p className="font-mono text-[11px] text-slate-500">
-                                  {perm.code}
-                                </p>
-                              </div>
-                            </div>
-                            {busy && (
-                              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#7A1622]" />
-                            )}
-                          </label>
-                        )
-                      })}
-                    </div>
-                  </div>
-                ))
+              {permChangeError && (
+                <HomologatedErrorAlert
+                  error={permChangeError}
+                  onDismiss={() => setPermChangeError(null)}
+                />
               )}
-            </div>
 
-            <div className="flex justify-end pt-1">
-              <button
-                type="button"
-                onClick={() => setPermissionsTargetCode(null)}
-                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                Listo
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+              {/* Buscador de permisos */}
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="search"
+                  value={permissionSearch}
+                  onChange={(e) => setPermissionSearch(e.target.value)}
+                  placeholder="Buscar permiso o módulo..."
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-xs text-slate-900 outline-none transition-colors focus:border-[#7A1622] focus:bg-white"
+                />
+              </div>
 
+              {/* Acordeón de módulos */}
+              <div className="flex-1 space-y-2 overflow-y-auto pr-1">
+                {filteredPermissionsByModule.length === 0 ? (
+                  <p className="py-8 text-center text-xs text-slate-500">
+                    {permissions.length === 0
+                      ? 'No hay permisos registrados en el servidor.'
+                      : 'No se encontraron permisos que coincidan con tu búsqueda.'}
+                  </p>
+                ) : (
+                  filteredPermissionsByModule.map(
+                    ([moduleName, modulePerms]) => {
+                      const isSearching = permissionSearch.trim().length > 0
+                      const isExpanded =
+                        isSearching || expandedModules.includes(moduleName)
+                      const activeCount = modulePerms.filter((perm) =>
+                        selectedRoleForPermissions.rolePermissions.some(
+                          (rp) => rp.permission.code === perm.code,
+                        ),
+                      ).length
+
+                      return (
+                        <div
+                          key={moduleName}
+                          className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50/70"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => toggleModuleExpanded(moduleName)}
+                            aria-expanded={isExpanded}
+                            className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left text-xs transition-colors hover:bg-slate-100/80"
+                          >
+                            <span className="inline-flex items-center gap-2 font-bold text-slate-800">
+                              {isExpanded ? (
+                                <ChevronDown className="h-4 w-4 text-[#7A1622]" />
+                              ) : (
+                                <ChevronRight className="h-4 w-4 text-slate-400" />
+                              )}
+                              {getModuleLabel(moduleName)}
+                            </span>
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                                activeCount > 0
+                                  ? 'bg-[#7A1622]/10 text-[#7A1622]'
+                                  : 'bg-slate-200/70 text-slate-600'
+                              }`}
+                            >
+                              {activeCount} de {modulePerms.length} activos
+                            </span>
+                          </button>
+
+                          {isExpanded && (
+                            <div className="space-y-1.5 border-t border-slate-200 bg-white/60 p-3">
+                              {modulePerms.map((perm) => {
+                                const checked =
+                                  selectedRoleForPermissions.rolePermissions.some(
+                                    (rp) => rp.permission.code === perm.code,
+                                  )
+                                const busy = updatingPermCode === perm.code
+                                const friendlyLabel =
+                                  getFriendlyPermissionLabel(
+                                    perm.code,
+                                    perm.description,
+                                  )
+                                return (
+                                  <label
+                                    key={perm.id}
+                                    className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-slate-100 bg-white px-3 py-2 text-xs shadow-sm transition-colors hover:border-[#7A1622]/30"
+                                  >
+                                    <div className="flex items-center gap-2.5">
+                                      <input
+                                        type="checkbox"
+                                        checked={checked}
+                                        disabled={busy}
+                                        onChange={() =>
+                                          void handleToggleRolePermission(
+                                            selectedRoleForPermissions.code,
+                                            perm.code,
+                                            checked,
+                                          )
+                                        }
+                                        className="rounded border-slate-300 text-[#7A1622] focus:ring-[#7A1622]"
+                                      />
+                                      <span className="font-medium text-slate-800">
+                                        {friendlyLabel}
+                                      </span>
+                                    </div>
+                                    {busy && (
+                                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#7A1622]" />
+                                    )}
+                                  </label>
+                                )
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )
+                    },
+                  )
+                )}
+              </div>
+
+              <div className="flex justify-end pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPermissionsTargetCode(null)}
+                  className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Listo
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
       {/* Toast verde con barra de progreso */}
-      {toastMessage && (
+      {toastMessage && createPortal(
         <div
           key={toastMessage}
           role="status"
@@ -1299,7 +1369,8 @@ export function StaffManagementPanel() {
               }}
             />
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   )
