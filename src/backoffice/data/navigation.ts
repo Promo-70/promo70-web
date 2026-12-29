@@ -8,7 +8,7 @@ import type {
  * Pantallas visibles en el menú lateral durante el Modo Presentación Sprint 1.
  */
 export const SPRINT_1_VISIBLE_SCREENS: ReadonlySet<BackofficeScreenCode> =
-  new Set<BackofficeScreenCode>(['BO-02', 'BO-09'])
+  new Set<BackofficeScreenCode>(['BO-02', 'BO-09', 'BO-10'])
 
 /**
  * Etiquetas legibles en español para los roles internos del Backoffice.

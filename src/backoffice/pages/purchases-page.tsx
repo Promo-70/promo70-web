@@ -1,476 +1,401 @@
 import {
-  Building2,
+  AlertCircle,
   CheckCircle2,
-  Download,
   Eye,
-  FilePlus2,
+  Loader2,
   Plus,
   Printer,
+  RefreshCw,
   Search,
   ShoppingBag,
-  Sparkles,
-  Trash2,
   X,
 } from 'lucide-react'
-import { useMemo, useState, type FormEvent } from 'react'
-import { AiStatusBadge } from '../../common/components/status-badges'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from 'react'
+import { createPortal } from 'react-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
+import {
+  createSupplierPartner,
+  fetchPurchaseOrderByPublicId,
+  fetchPurchaseOrders,
+  fetchRepositionSuggestions,
+  fetchSuppliers,
+  type BackendPurchaseOrderDetail,
+  type BackendPurchaseOrderSummary,
+  type BackendPurchaseStatus,
+  type BackendRepositionSuggestion,
+  type BackendSupplier,
+} from '../../common/api/domains/purchasing-api'
+import {
+  GraphQLRequestError,
+  toHomologatedAppError,
+} from '../../common/api/graphql-client'
 import {
   convertUsdToVes,
   formatUsd,
   formatVes,
 } from '../../common/utils/currency'
-import { generateUuidV7 } from '../../common/utils/uuid'
 import { useBackofficeAuth } from '../components/backoffice-auth-store'
-import { useBackofficeData } from '../components/backoffice-data-store'
-import {
-  ProductCombobox,
-  type ProductComboboxOption,
-} from '../components/product-combobox'
-import { SearchableFilterCombobox } from '../components/searchable-filter-combobox'
-import type {
-  PurchaseOrder,
-  PurchaseOrderItem,
-  PurchaseSuggestion,
-} from '../types/inventory-system'
-import {
-  extractCategoryOptions,
-  extractEngineOptionsForVehicle,
-  extractVehicleOptions,
-  matchesCategoryFilter,
-  matchesVehicleAndEngine,
-} from '../utils/vehicle-filters'
 
-type PurchasesTab = 'NUEVA_ORDEN' | 'REPOSICION_IA' | 'ORDENES' | 'PROVEEDORES'
-type PoStatusFilter =
-  | 'ALL'
-  | 'EMITIDA'
-  | 'PARCIAL'
-  | 'RECIBIDA'
-  | 'CANCELADA'
-  | 'BORRADOR'
+type PurchasesTab = 'ORDENES' | 'SUGERENCIAS' | 'PROVEEDORES'
+type PoStatusFilter = 'ALL' | BackendPurchaseStatus
 type PageSizeOption = 10 | 20 | 50
 
-interface DraftOrderLine {
-  id: string
-  code: string
-  name: string
-  qty: string
-  unitCostUsd: string
+interface PurchasesLocationState {
+  createdOrderPublicId?: string
+  createdOrderNumber?: string
 }
 
-const PAYMENT_CONDITIONS: ReadonlyArray<string> = [
-  'Contado / Prepago',
-  'Crédito 15 días',
-  'Crédito 30 días',
-]
+const CACHE_TTL_MS = 60_000
 
 const STATUS_BADGE_MAP: Record<
-  PurchaseOrder['status'],
+  BackendPurchaseStatus,
   { label: string; className: string }
 > = {
-  BORRADOR: { label: 'Borrador', className: 'bg-slate-100 text-slate-700' },
-  EMITIDA: {
-    label: 'Emitida',
+  DRAFT: { label: 'Borrador', className: 'bg-slate-100 text-slate-700' },
+  PENDING_APPROVAL: {
+    label: 'Pendiente de aprobación',
+    className: 'bg-amber-100 text-amber-800',
+  },
+  APPROVED: {
+    label: 'Aprobada',
     className: 'bg-[#0D9488]/15 text-[#0D9488]',
   },
-  PARCIAL: { label: 'Parcial', className: 'bg-amber-100 text-amber-800' },
-  RECIBIDA: {
+  REJECTED: { label: 'Rechazada', className: 'bg-red-100 text-red-700' },
+  PARTIALLY_RECEIVED: {
+    label: 'Parcial',
+    className: 'bg-sky-100 text-sky-800',
+  },
+  RECEIVED: {
     label: 'Recibida',
     className: 'bg-emerald-100 text-emerald-800',
   },
-  CANCELADA: { label: 'Cancelada', className: 'bg-red-100 text-red-700' },
+  CANCELLED: { label: 'Cancelada', className: 'bg-slate-200 text-slate-600' },
 }
 
-function downloadPurchaseOrderHtml(order: PurchaseOrder, bcvRate: string) {
-  const rowsHtml = (order.items ?? [])
-    .map(
-      (item) => `
-      <tr>
-        <td style="padding:8px;border-bottom:1px solid #e2e8f0;font-family:monospace;">${item.code}</td>
-        <td style="padding:8px;border-bottom:1px solid #e2e8f0;">${item.name}</td>
-        <td style="padding:8px;border-bottom:1px solid #e2e8f0;text-align:right;">${item.qty}</td>
-        <td style="padding:8px;border-bottom:1px solid #e2e8f0;text-align:right;">$${item.unitCostUsd}</td>
-        <td style="padding:8px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:bold;">$${(item.qty * Number(item.unitCostUsd || 0)).toFixed(2)}</td>
-      </tr>`,
-    )
-    .join('')
-
-  const totalVes = formatVes(convertUsdToVes(order.totalUsd, bcvRate))
-  const html = `<!doctype html>
-<html lang="es">
-<head>
-  <meta charset="utf-8" />
-  <title>${order.poNumber} - Karsys Motriz</title>
-</head>
-<body style="font-family:Arial,sans-serif;color:#0f172a;padding:32px;max-width:820px;margin:0 auto;">
-  <div style="border-bottom:3px solid #7A1622;padding-bottom:12px;margin-bottom:20px;display:flex;justify-content:space-between;align-items:center;">
-    <div>
-      <h1 style="margin:0;color:#7A1622;font-size:20px;">KARSYS MOTRIZ</h1>
-      <p style="margin:4px 0 0;font-size:12px;color:#475569;">Orden de Compra Oficial</p>
-    </div>
-    <div style="text-align:right;">
-      <strong style="font-size:18px;font-family:monospace;">${order.poNumber}</strong><br/>
-      <span style="font-size:12px;color:#475569;">Fecha: ${order.createdAt}</span>
-    </div>
-  </div>
-  <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;font-size:13px;margin-bottom:20px;background:#f8fafc;padding:12px;border-radius:8px;">
-    <div><strong>Proveedor:</strong> ${order.supplierName}</div>
-    <div><strong>RIF:</strong> ${order.supplierRif ?? 'Por confirmar'}</div>
-    <div><strong>Condición de Pago:</strong> ${order.paymentCondition ?? 'Contado / Prepago'}</div>
-    <div><strong>Estado:</strong> ${STATUS_BADGE_MAP[order.status].label}</div>
-  </div>
-  ${order.notes ? `<p style="font-size:12px;color:#334155;margin-bottom:16px;"><strong>Observaciones:</strong> ${order.notes}</p>` : ''}
-  <table style="width:100%;border-collapse:collapse;font-size:12px;margin-bottom:20px;">
-    <thead>
-      <tr style="background:#f1f5f9;text-align:left;">
-        <th style="padding:8px;">Código</th>
-        <th style="padding:8px;">Repuesto</th>
-        <th style="padding:8px;text-align:right;">Cant.</th>
-        <th style="padding:8px;text-align:right;">Costo Unit.</th>
-        <th style="padding:8px;text-align:right;">Subtotal</th>
-      </tr>
-    </thead>
-    <tbody>${rowsHtml}</tbody>
-  </table>
-  <div style="text-align:right;font-size:14px;">
-    <div><strong>Total Orden (USD):</strong> ${formatUsd(order.totalUsd)}</div>
-    <div style="color:#0D9488;font-size:12px;margin-top:4px;"><strong>Equivalente BCV:</strong> ${totalVes}</div>
-  </div>
-</body>
-</html>`
-
-  const blob = new Blob([html], { type: 'text/html;charset=utf-8' })
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = `${order.poNumber}.html`
-  document.body.appendChild(link)
-  link.click()
-  document.body.removeChild(link)
-  URL.revokeObjectURL(url)
+function formatDateShort(isoString: string): string {
+  const date = new Date(isoString)
+  if (Number.isNaN(date.getTime())) {
+    return isoString
+  }
+  return new Intl.DateTimeFormat('es-VE', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  }).format(date)
 }
 
 /**
- * Pantalla BO-10: Compras, Proveedores y Reposición Sugerida IA (/admin/inventario/compras).
+ * Pantalla de Compras, Sugerencias de Reposición y Proveedores (/admin/inventario/compras).
  */
 export function PurchasesPage() {
-  const { bcvRate } = useBackofficeAuth()
-  const {
-    products,
-    stockRows,
-    purchaseSuggestions: suggestions,
-    purchaseOrders: orders,
-    suppliers,
-    updateSuggestionQty,
-    createPurchaseOrder,
-    emitPurchaseOrder,
-    addSupplier,
-  } = useBackofficeData()
+  const { accessToken, bcvRate } = useBackofficeAuth()
+  const navigate = useNavigate()
+  const location = useLocation()
+  const locationState = (location.state ?? null) as PurchasesLocationState | null
 
-  const [activeTab, setActiveTab] = useState<PurchasesTab>('NUEVA_ORDEN')
+  const [activeTab, setActiveTab] = useState<PurchasesTab>('ORDENES')
   const [notice, setNotice] = useState<string | null>(null)
-  const [formError, setFormError] = useState<string | null>(null)
-  const [categoryFilter, setCategoryFilter] = useState('ALL')
-  const [vehicleFilter, setVehicleFilter] = useState('ALL')
-  const [engineFilter, setEngineFilter] = useState('ALL')
+  const [noticeClosing, setNoticeClosing] = useState(false)
+  const noticeTimerRef = useRef<number | null>(null)
 
-  const vehicleOptions = useMemo(
-    () => extractVehicleOptions(products),
-    [products],
-  )
-  const engineOptions = useMemo(
-    () => extractEngineOptionsForVehicle(products, vehicleFilter),
-    [products, vehicleFilter],
-  )
-  const categoryOptions = useMemo(
-    () => extractCategoryOptions(products),
-    [products],
-  )
+  const showSuccessToast = useCallback((message: string) => {
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current)
+    }
+    setNotice(message)
+    setNoticeClosing(false)
+    noticeTimerRef.current = window.setTimeout(() => {
+      setNoticeClosing(true)
+      noticeTimerRef.current = window.setTimeout(() => {
+        setNotice(null)
+        setNoticeClosing(false)
+        noticeTimerRef.current = null
+      }, 300)
+    }, 5000)
+  }, [])
 
-  const handleVehicleChange = (nextVehicle: string) => {
-    setVehicleFilter(nextVehicle)
-    if (nextVehicle !== 'ALL' && engineFilter !== 'ALL') {
-      const validEngines = extractEngineOptionsForVehicle(products, nextVehicle)
-      if (!validEngines.includes(engineFilter)) {
-        setEngineFilter('ALL')
+  const closeSuccessToast = useCallback(() => {
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current)
+      noticeTimerRef.current = null
+    }
+    setNoticeClosing(true)
+    window.setTimeout(() => {
+      setNotice(null)
+      setNoticeClosing(false)
+    }, 300)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current)
       }
     }
-  }
+  }, [])
 
-  const productOptions = useMemo<ProductComboboxOption[]>(() => {
-    const stockByCode = new Map<string, number>()
-    for (const row of stockRows) {
-      stockByCode.set(row.sku, row.physicalTotal)
-    }
-    return products.map((product) => ({
-      code: product.sku,
-      oemCode: product.oemCode,
-      name: product.name,
-      brand: product.brand,
-      compatibleVehicles: product.compatibleVehicles,
-      physicalStock: stockByCode.get(product.sku) ?? product.stockAvailable,
-      location: product.warehouseLocation,
-      unitCostUsd: product.costUsd,
-    }))
-  }, [products, stockRows])
+  // Caché breve en memoria por pestaña para evitar peticiones redundantes
+  const fetchedAtRef = useRef<Partial<Record<PurchasesTab, number>>>({})
 
-  const filteredProductOptions = useMemo<ProductComboboxOption[]>(() => {
-    const stockByCode = new Map<string, number>()
-    for (const row of stockRows) {
-      stockByCode.set(row.sku, row.physicalTotal)
-    }
-    return products
-      .filter(
-        (product) =>
-          matchesCategoryFilter(product, categoryFilter) &&
-          matchesVehicleAndEngine(product, vehicleFilter, engineFilter),
-      )
-      .map((product) => ({
-        code: product.sku,
-        oemCode: product.oemCode,
-        name: product.name,
-        brand: product.brand,
-        compatibleVehicles: product.compatibleVehicles,
-        physicalStock: stockByCode.get(product.sku) ?? product.stockAvailable,
-        location: product.warehouseLocation,
-        unitCostUsd: product.costUsd,
-      }))
-  }, [products, stockRows, categoryFilter, vehicleFilter, engineFilter])
-
-  const optionByCode = useMemo(() => {
-    const map = new Map<string, ProductComboboxOption>()
-    for (const opt of productOptions) {
-      map.set(opt.code, opt)
-    }
-    return map
-  }, [productOptions])
-
-  // Tab 1: Nueva Orden de Compra
-  const [selectedSupplierId, setSelectedSupplierId] = useState(
-    () => suppliers[0]?.id ?? '',
-  )
-  const [paymentCondition, setPaymentCondition] = useState(
-    PAYMENT_CONDITIONS[1],
-  )
-  const [orderNotes, setOrderNotes] = useState('')
-  const [draftLines, setDraftLines] = useState<DraftOrderLine[]>(() => {
-    const first = products[0]
-    if (!first) {
-      return []
-    }
-    return [
-      {
-        id: generateUuidV7(),
-        code: first.sku,
-        name: first.name,
-        qty: '10',
-        unitCostUsd: first.costUsd,
-      },
-    ]
-  })
-  const [linkedSuggestionIds, setLinkedSuggestionIds] = useState<string[]>([])
-
-  // Tab 2: Reposición Sugerida IA (selección múltiple)
-  const [selectedSuggestionIds, setSelectedSuggestionIds] = useState<string[]>(
-    [],
-  )
-
-  // Tab 3: Órdenes de Compra (búsqueda, filtro, paginación y modal)
+  // Estado: Órdenes de Compra
+  const [orders, setOrders] = useState<BackendPurchaseOrderSummary[]>([])
+  const [ordersLoading, setOrdersLoading] = useState(false)
+  const [ordersError, setOrdersError] = useState<string | null>(null)
   const [poSearch, setPoSearch] = useState('')
   const [poStatusFilter, setPoStatusFilter] = useState<PoStatusFilter>('ALL')
   const [poPage, setPoPage] = useState(1)
   const [poPageSize, setPoPageSize] = useState<PageSizeOption>(10)
-  const [detailOrder, setDetailOrder] = useState<PurchaseOrder | null>(null)
 
-  // Tab 4: Proveedores (formulario completo, búsqueda y paginación)
-  const [newSupplierName, setNewSupplierName] = useState('')
-  const [newSupplierRif, setNewSupplierRif] = useState('')
-  const [newSupplierPhone, setNewSupplierPhone] = useState('')
-  const [newSupplierEmail, setNewSupplierEmail] = useState('')
-  const [newSupplierCategory, setNewSupplierCategory] = useState(
-    'Frenos y Filtros',
+  // Estado: Sugerencias de Reposición
+  const [suggestions, setSuggestions] = useState<BackendRepositionSuggestion[]>(
+    [],
   )
-  const [newSupplierLeadTime, setNewSupplierLeadTime] = useState('5')
+  const [suggestionsLoading, setSuggestionsLoading] = useState(false)
+  const [suggestionsError, setSuggestionsError] = useState<string | null>(null)
+  const [editedQtyBySku, setEditedQtyBySku] = useState<Record<string, string>>(
+    {},
+  )
+  const [selectedProductIds, setSelectedProductIds] = useState<string[]>([])
+
+  // Estado: Proveedores (listado + modal de alta real createPartner)
+  const [suppliers, setSuppliers] = useState<BackendSupplier[]>([])
+  const [suppliersLoading, setSuppliersLoading] = useState(false)
+  const [suppliersError, setSuppliersError] = useState<string | null>(null)
   const [supplierSearch, setSupplierSearch] = useState('')
   const [supplierPage, setSupplierPage] = useState(1)
   const [supplierPageSize, setSupplierPageSize] = useState<PageSizeOption>(10)
+  const [isSupplierModalOpen, setIsSupplierModalOpen] = useState(false)
+  const [supplierFormName, setSupplierFormName] = useState('')
+  const [supplierFormTaxId, setSupplierFormTaxId] = useState('')
+  const [supplierFormPhone, setSupplierFormPhone] = useState('')
+  const [supplierFormEmail, setSupplierFormEmail] = useState('')
+  const [supplierFormAddress, setSupplierFormAddress] = useState('')
+  const [supplierFormLeadTime, setSupplierFormLeadTime] = useState('')
+  const [supplierFormConditions, setSupplierFormConditions] = useState('')
+  const [supplierFormError, setSupplierFormError] = useState<string | null>(null)
+  const [supplierFormSubmitting, setSupplierFormSubmitting] = useState(false)
 
-  const selectedSupplier = useMemo(
-    () =>
-      suppliers.find((s) => s.id === selectedSupplierId) ??
-      suppliers[0] ??
-      null,
-    [suppliers, selectedSupplierId],
+  // Modal de detalle de OC
+  const [detailOrder, setDetailOrder] =
+    useState<BackendPurchaseOrderDetail | null>(null)
+  const [detailLoading, setDetailLoading] = useState(false)
+  const [detailError, setDetailError] = useState<string | null>(null)
+  const [isDetailOpen, setIsDetailOpen] = useState(false)
+
+  const loadOrders = useCallback(
+    async (force = false, signal?: AbortSignal) => {
+      if (!accessToken) {
+        setOrdersError('Inicia sesión para consultar las órdenes de compra.')
+        return
+      }
+      const lastFetched = fetchedAtRef.current.ORDENES ?? 0
+      if (!force && Date.now() - lastFetched < CACHE_TTL_MS) {
+        return
+      }
+      setOrdersLoading(true)
+      setOrdersError(null)
+      try {
+        const result = await fetchPurchaseOrders({
+          accessToken,
+          take: 100,
+          signal,
+        })
+        if (signal?.aborted) {
+          return
+        }
+        setOrders(result)
+        fetchedAtRef.current.ORDENES = Date.now()
+      } catch (error: unknown) {
+        if (signal?.aborted) {
+          return
+        }
+        setOrdersError(
+          toHomologatedAppError(
+            error,
+            'No se pudieron cargar las órdenes de compra.',
+          ).message,
+        )
+      } finally {
+        if (!signal?.aborted) {
+          setOrdersLoading(false)
+        }
+      }
+    },
+    [accessToken],
   )
 
-  const draftTotals = useMemo(() => {
-    let totalUnits = 0
-    let totalUsd = 0
-    for (const line of draftLines) {
-      const q = Math.max(0, Number(line.qty) || 0)
-      const c = Math.max(0, Number(line.unitCostUsd) || 0)
-      totalUnits += q
-      totalUsd += q * c
-    }
-    return {
-      itemsCount: draftLines.length,
-      totalUnits,
-      totalUsd: totalUsd.toFixed(2),
-    }
-  }, [draftLines])
-
-  const handleAddDraftLine = () => {
-    setFormError(null)
-    setDraftLines((prev) => [
-      ...prev,
-      {
-        id: generateUuidV7(),
-        code: '',
-        name: '',
-        qty: '1',
-        unitCostUsd: '0.00',
-      },
-    ])
-  }
-
-  const handleSelectDraftProduct = (lineId: string, code: string) => {
-    const opt = optionByCode.get(code)
-    setDraftLines((prev) =>
-      prev.map((line) =>
-        line.id === lineId
-          ? {
-              ...line,
-              code,
-              name: opt?.name ?? '',
-              unitCostUsd: opt?.unitCostUsd ?? line.unitCostUsd,
-            }
-          : line,
-      ),
-    )
-  }
-
-  const handleUpdateDraftLine = (
-    lineId: string,
-    patch: Partial<Pick<DraftOrderLine, 'qty' | 'unitCostUsd'>>,
-  ) => {
-    setDraftLines((prev) =>
-      prev.map((line) => (line.id === lineId ? { ...line, ...patch } : line)),
-    )
-  }
-
-  const handleRemoveDraftLine = (lineId: string) => {
-    setDraftLines((prev) => prev.filter((line) => line.id !== lineId))
-  }
-
-  const handleEmitNewOrder = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    if (!selectedSupplier) {
-      setFormError('Selecciona un proveedor antes de emitir la orden.')
-      return
-    }
-    if (draftLines.length === 0) {
-      setFormError('Agrega al menos un repuesto a la orden de compra.')
-      return
-    }
-    const invalidLine = draftLines.some(
-      (line) =>
-        !line.code ||
-        !Number.isFinite(Number(line.qty)) ||
-        Number(line.qty) <= 0 ||
-        !Number.isFinite(Number(line.unitCostUsd)) ||
-        Number(line.unitCostUsd) <= 0,
-    )
-    if (invalidLine) {
-      setFormError(
-        'Todas las filas deben tener un repuesto seleccionado, cantidad > 0 y costo unitario > 0 USD.',
-      )
-      return
-    }
-
-    setFormError(null)
-    const items: PurchaseOrderItem[] = draftLines.map((line) => ({
-      code: line.code,
-      name: line.name || optionByCode.get(line.code)?.name || line.code,
-      qty: Number(line.qty),
-      unitCostUsd: Number(line.unitCostUsd).toFixed(2),
-    }))
-
-    const created = createPurchaseOrder({
-      supplierName: selectedSupplier.name,
-      supplierRif: selectedSupplier.rif,
-      paymentCondition,
-      notes: orderNotes.trim(),
-      items,
-      suggestionIdsToMark: linkedSuggestionIds,
-    })
-
-    setNotice(
-      `Orden de Compra ${created.poNumber} emitida a ${created.supplierName} por ${formatUsd(created.totalUsd)}.`,
-    )
-    setOrderNotes('')
-    setLinkedSuggestionIds([])
-    setDraftLines([])
-    setDetailOrder(created)
-  }
-
-  const loadSuggestionsIntoNewOrder = (
-    itemsToLoad: ReadonlyArray<PurchaseSuggestion>,
-  ) => {
-    if (itemsToLoad.length === 0) {
-      return
-    }
-    const firstSupplierName = itemsToLoad[0].supplierName
-    const matchedSupplier = suppliers.find(
-      (s) =>
-        s.name.toLowerCase().includes(firstSupplierName.toLowerCase()) ||
-        firstSupplierName.toLowerCase().includes(s.name.toLowerCase()),
-    )
-    if (matchedSupplier) {
-      setSelectedSupplierId(matchedSupplier.id)
-    }
-
-    setDraftLines(
-      itemsToLoad.map((sug) => ({
-        id: generateUuidV7(),
-        code: sug.sku,
-        name: sug.name,
-        qty: String(sug.suggestedQty),
-        unitCostUsd: sug.unitCostUsd,
-      })),
-    )
-    setLinkedSuggestionIds(itemsToLoad.map((s) => s.id))
-    setSelectedSuggestionIds([])
-    setFormError(null)
-    setActiveTab('NUEVA_ORDEN')
-    setNotice(
-      `Se cargaron ${itemsToLoad.length} repuesto(s) desde Reposición Sugerida IA en la planilla de Nueva Orden de Compra.`,
-    )
-  }
-
-  const toggleSuggestionSelection = (id: string) => {
-    setSelectedSuggestionIds((prev) =>
-      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
-    )
-  }
-
-  const pendingSuggestions = useMemo(
-    () => suggestions.filter((s) => !s.converted),
-    [suggestions],
+  const loadSuggestions = useCallback(
+    async (force = false, signal?: AbortSignal) => {
+      if (!accessToken) {
+        setSuggestionsError(
+          'Inicia sesión para consultar las sugerencias de reposición.',
+        )
+        return
+      }
+      const lastFetched = fetchedAtRef.current.SUGERENCIAS ?? 0
+      if (!force && Date.now() - lastFetched < CACHE_TTL_MS) {
+        return
+      }
+      setSuggestionsLoading(true)
+      setSuggestionsError(null)
+      try {
+        const result = await fetchRepositionSuggestions({
+          accessToken,
+          take: 100,
+          signal,
+        })
+        if (signal?.aborted) {
+          return
+        }
+        setSuggestions(result)
+        fetchedAtRef.current.SUGERENCIAS = Date.now()
+      } catch (error: unknown) {
+        if (signal?.aborted) {
+          return
+        }
+        setSuggestionsError(
+          toHomologatedAppError(
+            error,
+            'No se pudieron cargar las sugerencias de reposición.',
+          ).message,
+        )
+      } finally {
+        if (!signal?.aborted) {
+          setSuggestionsLoading(false)
+        }
+      }
+    },
+    [accessToken],
   )
 
-  const allPendingSelected =
-    pendingSuggestions.length > 0 &&
-    pendingSuggestions.every((s) => selectedSuggestionIds.includes(s.id))
+  const loadSuppliers = useCallback(
+    async (force = false, signal?: AbortSignal) => {
+      if (!accessToken) {
+        setSuppliersError('Inicia sesión para consultar los proveedores.')
+        return
+      }
+      const lastFetched = fetchedAtRef.current.PROVEEDORES ?? 0
+      if (!force && Date.now() - lastFetched < CACHE_TTL_MS) {
+        return
+      }
+      setSuppliersLoading(true)
+      setSuppliersError(null)
+      try {
+        const result = await fetchSuppliers({
+          accessToken,
+          take: 100,
+          signal,
+        })
+        if (signal?.aborted) {
+          return
+        }
+        setSuppliers(result)
+        fetchedAtRef.current.PROVEEDORES = Date.now()
+      } catch (error: unknown) {
+        if (signal?.aborted) {
+          return
+        }
+        setSuppliersError(
+          toHomologatedAppError(
+            error,
+            'No se pudieron cargar los proveedores.',
+          ).message,
+        )
+      } finally {
+        if (!signal?.aborted) {
+          setSuppliersLoading(false)
+        }
+      }
+    },
+    [accessToken],
+  )
 
-  const toggleSelectAllSuggestions = () => {
-    if (allPendingSelected) {
-      setSelectedSuggestionIds([])
+  const openOrderDetail = useCallback(
+    async (publicId: string) => {
+      if (!accessToken) {
+        return
+      }
+      setIsDetailOpen(true)
+      setDetailOrder(null)
+      setDetailError(null)
+      setDetailLoading(true)
+      try {
+        const detail = await fetchPurchaseOrderByPublicId({
+          publicId,
+          accessToken,
+        })
+        setDetailOrder(detail)
+      } catch (error: unknown) {
+        setDetailError(
+          toHomologatedAppError(
+            error,
+            'No se pudo cargar el detalle de la orden.',
+          ).message,
+        )
+      } finally {
+        setDetailLoading(false)
+      }
+    },
+    [accessToken],
+  )
+
+  // Carga perezosa por pestaña activa
+  useEffect(() => {
+    const controller = new AbortController()
+    if (activeTab === 'ORDENES') {
+      void loadOrders(false, controller.signal)
+    } else if (activeTab === 'SUGERENCIAS') {
+      void loadSuggestions(false, controller.signal)
+      // Proveedores en paralelo solo para mostrar nombre del proveedor sugerido
+      void loadSuppliers(false, controller.signal)
     } else {
-      setSelectedSuggestionIds(pendingSuggestions.map((s) => s.id))
+      void loadSuppliers(false, controller.signal)
     }
-  }
+    return () => {
+      controller.abort()
+    }
+  }, [activeTab, loadOrders, loadSuggestions, loadSuppliers])
 
-  // Filtrado y paginación de Órdenes de Compra
+  // Si venimos de crear una orden en /admin/inventario/compras/nueva
+  useEffect(() => {
+    if (!locationState?.createdOrderPublicId) {
+      return
+    }
+    showSuccessToast(
+      locationState.createdOrderNumber
+        ? `Orden de Compra ${locationState.createdOrderNumber} emitida y pendiente de aprobación.`
+        : 'Orden de Compra emitida y pendiente de aprobación.',
+    )
+    fetchedAtRef.current.ORDENES = 0
+    setActiveTab('ORDENES')
+    void loadOrders(true)
+    void openOrderDetail(locationState.createdOrderPublicId)
+    navigate(location.pathname, { replace: true, state: null })
+  }, [
+    locationState,
+    location.pathname,
+    navigate,
+    loadOrders,
+    openOrderDetail,
+    showSuccessToast,
+  ])
+
+  const supplierNameById = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const sup of suppliers) {
+      map.set(sup.id, sup.name)
+    }
+    return map
+  }, [suppliers])
+
+  // Filtrado y paginación de órdenes
   const paginatedOrders = useMemo(() => {
     const query = poSearch.trim().toLowerCase()
     const filtered = orders.filter((po) => {
@@ -479,7 +404,9 @@ export function PurchasesPage() {
       }
       if (
         query &&
-        !`${po.poNumber} ${po.supplierName}`.toLowerCase().includes(query)
+        !`${po.orderNumber} ${po.supplier.name} ${po.supplier.taxId ?? ''}`
+          .toLowerCase()
+          .includes(query)
       ) {
         return false
       }
@@ -499,14 +426,14 @@ export function PurchasesPage() {
     }
   }, [orders, poSearch, poStatusFilter, poPage, poPageSize])
 
-  // Filtrado y paginación de Proveedores
+  // Filtrado y paginación de proveedores
   const paginatedSuppliers = useMemo(() => {
     const query = supplierSearch.trim().toLowerCase()
     const filtered = suppliers.filter((sup) => {
       if (!query) {
         return true
       }
-      return `${sup.name} ${sup.rif} ${sup.category ?? ''} ${sup.email ?? ''}`
+      return `${sup.name} ${sup.taxId ?? ''} ${sup.email ?? ''} ${sup.phone ?? ''}`
         .toLowerCase()
         .includes(query)
     })
@@ -524,41 +451,190 @@ export function PurchasesPage() {
     }
   }, [suppliers, supplierSearch, supplierPage, supplierPageSize])
 
-  const handleAddSupplier = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    if (!newSupplierName.trim() || !newSupplierRif.trim()) {
+  const allSuggestionsSelected =
+    suggestions.length > 0 &&
+    suggestions.every((s) => selectedProductIds.includes(s.productId))
+
+  const toggleSelectAllSuggestions = () => {
+    if (allSuggestionsSelected) {
+      setSelectedProductIds([])
+    } else {
+      setSelectedProductIds(suggestions.map((s) => s.productId))
+    }
+  }
+
+  const toggleSuggestion = (productId: string) => {
+    setSelectedProductIds((prev) =>
+      prev.includes(productId)
+        ? prev.filter((id) => id !== productId)
+        : [...prev, productId],
+    )
+  }
+
+  const createOrderFromSuggestions = (
+    items: ReadonlyArray<BackendRepositionSuggestion>,
+  ) => {
+    if (items.length === 0) {
       return
     }
-    addSupplier({
-      name: newSupplierName.trim(),
-      rif: newSupplierRif.trim().toUpperCase(),
-      leadTimeDays: Number(newSupplierLeadTime) || 5,
-      phone: newSupplierPhone.trim() || '+58 412-000-0000',
-      email: newSupplierEmail.trim() || 'contacto@proveedor.com.ve',
-      category: newSupplierCategory.trim() || 'Repuestos Automotrices',
-      rating: 'Nuevo',
+    navigate('/admin/inventario/compras/nueva', {
+      state: {
+        preferredSupplierId: items[0].preferredSupplierId,
+        lines: items.map((sug) => ({
+          productPublicId: sug.productId,
+          internalSku: sug.internalSku,
+          productName: sug.productName,
+          orderedQty: editedQtyBySku[sug.productId] ?? sug.suggestedQty,
+        })),
+      },
     })
-    setNotice(`Proveedor ${newSupplierName.trim()} registrado en el directorio.`)
-    setNewSupplierName('')
-    setNewSupplierRif('')
-    setNewSupplierPhone('')
-    setNewSupplierEmail('')
+  }
+
+  const handleRefreshCurrentTab = () => {
+    if (activeTab === 'ORDENES') {
+      void loadOrders(true)
+    } else if (activeTab === 'SUGERENCIAS') {
+      void loadSuggestions(true)
+      void loadSuppliers(true)
+    } else {
+      void loadSuppliers(true)
+    }
+  }
+
+  const resetSupplierModal = () => {
+    setSupplierFormName('')
+    setSupplierFormTaxId('')
+    setSupplierFormPhone('')
+    setSupplierFormEmail('')
+    setSupplierFormAddress('')
+    setSupplierFormLeadTime('')
+    setSupplierFormConditions('')
+    setSupplierFormError(null)
+  }
+
+  const handleOpenSupplierModal = () => {
+    resetSupplierModal()
+    setIsSupplierModalOpen(true)
+  }
+
+  const handleCreateSupplier = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!accessToken) {
+      setSupplierFormError('Tu sesión ha expirado. Inicia sesión nuevamente.')
+      return
+    }
+    const trimmedName = supplierFormName.trim()
+    if (!trimmedName) {
+      setSupplierFormError('La razón social del proveedor es obligatoria.')
+      return
+    }
+    let leadTimeDays: number | undefined
+    const rawLeadTime = supplierFormLeadTime.trim()
+    if (rawLeadTime !== '') {
+      const parsed = Number(rawLeadTime)
+      if (!Number.isInteger(parsed) || parsed < 0 || parsed > 365) {
+        setSupplierFormError(
+          'El tiempo de entrega debe ser un número entero entre 0 y 365 días.',
+        )
+        return
+      }
+      leadTimeDays = parsed
+    }
+
+    setSupplierFormError(null)
+    setSupplierFormSubmitting(true)
+    try {
+      const created = await createSupplierPartner({
+        accessToken,
+        input: {
+          name: trimmedName,
+          taxId: supplierFormTaxId.trim() || null,
+          phone: supplierFormPhone.trim() || null,
+          email: supplierFormEmail.trim() || null,
+          address: supplierFormAddress.trim() || null,
+          supplierLeadTimeDays: leadTimeDays ?? null,
+          supplierConditions: supplierFormConditions.trim() || null,
+        },
+      })
+      setIsSupplierModalOpen(false)
+      resetSupplierModal()
+      fetchedAtRef.current.PROVEEDORES = 0
+      await loadSuppliers(true)
+      showSuccessToast(`Proveedor ${created.name} registrado correctamente.`)
+    } catch (error: unknown) {
+      if (error instanceof GraphQLRequestError) {
+        const field = error.details?.field
+        if (field === 'taxId') {
+          setSupplierFormError(
+            'El RIF o cédula debe iniciar con V, E, J, P o G seguido de 5 a 10 dígitos.',
+          )
+          return
+        }
+        if (field === 'supplierLeadTimeDays') {
+          setSupplierFormError(
+            'El tiempo de entrega debe estar entre 0 y 365 días.',
+          )
+          return
+        }
+        if (field === 'email') {
+          setSupplierFormError('Ingresa un correo electrónico válido.')
+          return
+        }
+      }
+      setSupplierFormError(
+        toHomologatedAppError(
+          error,
+          'No se pudo registrar el proveedor. Verifica los datos e intenta nuevamente.',
+        ).message,
+      )
+    } finally {
+      setSupplierFormSubmitting(false)
+    }
+  }
+
+  const handleRepeatOrder = (order: BackendPurchaseOrderDetail) => {
+    setIsDetailOpen(false)
+    navigate('/admin/inventario/compras/nueva', {
+      state: {
+        preferredSupplierId: order.supplier.id,
+        preferredCurrencyId: order.currency.id,
+        repeatOrderLines: order.purchaseLines.map((line) => ({
+          productId: line.productId,
+          fallbackSku: line.product?.internalSku,
+          fallbackName: line.product?.name,
+          orderedQty: line.orderedQty,
+          unitCostUsd: line.unitCostUsd ?? '',
+        })),
+      },
+    })
   }
 
   return (
-    <div className="mx-auto max-w-screen-2xl space-y-5">
-      {/* Cabecera */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 border-l-4 border-l-[#7A1622] bg-white p-5 shadow-sm">
+    <div className="w-full space-y-5">
+      {/* Cabecera unificada sobre canvas bg-slate-50 */}
+      <div className="no-print flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
-            Compras, Proveedores y Reposición Sugerida IA
+            Compras, Reposición y Proveedores
           </h1>
           <p className="mt-0.5 text-sm text-slate-600">
-            Emisión de órdenes de compra multiproducto, reposición sugerida por
-            rotación y directorio de proveedores.
+            Seguimiento de órdenes de compra, sugerencias por punto de pedido y
+            directorio de proveedores activos.
           </p>
         </div>
 
+        <button
+          type="button"
+          onClick={() => navigate('/admin/inventario/compras/nueva')}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-[#7A1622] px-4 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-[#61111B]"
+        >
+          <Plus className="h-4 w-4" />
+          <span>Nueva Orden de Compra</span>
+        </button>
+      </div>
+
+      {/* Pestañas + Actualizar */}
+      <div className="no-print flex flex-wrap items-center justify-between gap-2">
         <div
           role="tablist"
           aria-label="Secciones de Compras"
@@ -566,13 +642,27 @@ export function PurchasesPage() {
         >
           {(
             [
-              { id: 'NUEVA_ORDEN', label: 'Nueva Orden de Compra' },
               {
-                id: 'REPOSICION_IA',
-                label: `Reposición Sugerida IA (${pendingSuggestions.length})`,
+                id: 'ORDENES',
+                label:
+                  fetchedAtRef.current.ORDENES !== undefined
+                    ? `Órdenes de Compra (${orders.length})`
+                    : 'Órdenes de Compra',
               },
-              { id: 'ORDENES', label: `Órdenes de Compra (${orders.length})` },
-              { id: 'PROVEEDORES', label: `Proveedores (${suppliers.length})` },
+              {
+                id: 'SUGERENCIAS',
+                label:
+                  fetchedAtRef.current.SUGERENCIAS !== undefined
+                    ? `Sugerencias de Reposición (${suggestions.length})`
+                    : 'Sugerencias de Reposición',
+              },
+              {
+                id: 'PROVEEDORES',
+                label:
+                  fetchedAtRef.current.PROVEEDORES !== undefined
+                    ? `Proveedores (${suppliers.length})`
+                    : 'Proveedores',
+              },
             ] as const
           ).map((tab) => {
             const active = activeTab === tab.id
@@ -582,10 +672,7 @@ export function PurchasesPage() {
                 type="button"
                 role="tab"
                 aria-selected={active}
-                onClick={() => {
-                  setActiveTab(tab.id)
-                  setFormError(null)
-                }}
+                onClick={() => setActiveTab(tab.id)}
                 className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
                   active
                     ? 'bg-[#7A1622] text-white shadow-sm'
@@ -597,478 +684,76 @@ export function PurchasesPage() {
             )
           })}
         </div>
+
+        <button
+          type="button"
+          onClick={handleRefreshCurrentTab}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50"
+        >
+          <RefreshCw className="h-3.5 w-3.5" />
+          <span>Actualizar</span>
+        </button>
       </div>
 
-      {notice && (
-        <div className="flex items-center justify-between rounded-xl border border-[#0D9488]/30 bg-[#0D9488]/10 px-4 py-2.5 text-xs font-medium text-slate-800">
-          <span className="inline-flex items-center gap-2">
-            <CheckCircle2 className="h-4 w-4 text-[#0D9488]" />
-            {notice}
-          </span>
-          <button
-            type="button"
-            onClick={() => setNotice(null)}
-            aria-label="Cerrar aviso"
-            className="rounded p-0.5 text-slate-500 hover:bg-white/60"
+      {notice &&
+        createPortal(
+          <div
+            role="status"
+            aria-live="polite"
+            className="no-print fixed bottom-5 right-5 z-[70] w-full max-w-sm overflow-hidden rounded-xl border border-emerald-200 bg-white shadow-xl"
+            style={{
+              animation: noticeClosing
+                ? 'karsys-toast-out 300ms ease-in forwards'
+                : 'karsys-toast-in 320ms cubic-bezier(0.16, 1, 0.3, 1) forwards',
+            }}
           >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      )}
-
-      {/* Pestaña 1: Nueva Orden de Compra */}
-      {activeTab === 'NUEVA_ORDEN' && (
-        <form
-          onSubmit={handleEmitNewOrder}
-          className="space-y-5 rounded-xl border border-slate-200 bg-white p-6 shadow-sm"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <FilePlus2 className="h-4 w-4 text-[#7A1622]" />
-              <h2 className="text-sm font-bold text-slate-900">
-                Constructor de Orden de Compra Multiproducto
-              </h2>
-            </div>
-            <span className="rounded-full bg-slate-100 px-3 py-1 text-[11px] font-semibold text-slate-600">
-              {draftTotals.itemsCount} ítems · {draftTotals.totalUnits} uds
-              solicitadas
-            </span>
-          </div>
-
-          {formError && (
-            <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-900">
-              {formError}
-            </div>
-          )}
-
-          <div className="grid gap-3 text-xs md:grid-cols-3">
-            <label className="block space-y-1">
-              <span className="font-semibold text-slate-700">Proveedor *</span>
-              <select
-                value={selectedSupplier?.id ?? ''}
-                onChange={(e) => setSelectedSupplierId(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900"
-              >
-                {suppliers.map((sup) => (
-                  <option key={sup.id} value={sup.id}>
-                    {sup.name} · {sup.rif} ({sup.leadTimeDays}d)
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="block space-y-1">
-              <span className="font-semibold text-slate-700">
-                Condición de Pago
-              </span>
-              <select
-                value={paymentCondition}
-                onChange={(e) => setPaymentCondition(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900"
-              >
-                {PAYMENT_CONDITIONS.map((cond) => (
-                  <option key={cond} value={cond}>
-                    {cond}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="block space-y-1">
-              <span className="font-semibold text-slate-700">
-                Observaciones / Instrucciones de entrega
-              </span>
-              <input
-                type="text"
-                value={orderNotes}
-                onChange={(e) => setOrderNotes(e.target.value)}
-                placeholder="Ej. Entregar en muelle Almacén A antes de las 4:00 p. m."
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900"
-              />
-            </label>
-          </div>
-
-          {selectedSupplier && (
-            <div className="flex flex-wrap items-center gap-4 rounded-xl border border-slate-200 bg-[#F8F9FA] px-4 py-2.5 text-[11px] text-slate-600">
-              <span>
-                <strong className="text-slate-800">RIF:</strong>{' '}
-                <span className="font-mono">{selectedSupplier.rif}</span>
-              </span>
-              <span>
-                <strong className="text-slate-800">Tiempo de entrega:</strong>{' '}
-                {selectedSupplier.leadTimeDays} días
-              </span>
-              <span>
-                <strong className="text-slate-800">Teléfono:</strong>{' '}
-                {selectedSupplier.phone}
-              </span>
-              {selectedSupplier.category && (
-                <span>
-                  <strong className="text-slate-800">Categoría:</strong>{' '}
-                  {selectedSupplier.category}
-                </span>
-              )}
-            </div>
-          )}
-
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-4">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
-              Planilla de Repuestos Solicitados
-            </h3>
-            <button
-              type="button"
-              onClick={handleAddDraftLine}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0D9488] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#0B7D72]"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>+ Agregar repuesto a la orden</span>
-            </button>
-          </div>
-
-          <div className="space-y-2 rounded-xl border border-slate-200 bg-[#F8F9FA] p-3">
-            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
-              <SearchableFilterCombobox
-                options={vehicleOptions}
-                value={vehicleFilter}
-                allLabel="Todos los vehículos"
-                placeholder="Buscar vehículo..."
-                ariaLabel="Filtrar por vehículo"
-                onChange={handleVehicleChange}
-              />
-              <SearchableFilterCombobox
-                options={engineOptions}
-                value={engineFilter}
-                allLabel="Todas las motorizaciones"
-                placeholder="Buscar motor..."
-                ariaLabel="Filtrar por motorización"
-                onChange={setEngineFilter}
-              />
-              <SearchableFilterCombobox
-                options={categoryOptions}
-                value={categoryFilter}
-                allLabel="Todas las categorías"
-                placeholder="Buscar categoría..."
-                ariaLabel="Filtrar por categoría"
-                onChange={setCategoryFilter}
-              />
-            </div>
-
-            <div className="flex justify-end">
-              <span className="text-[11px] font-semibold text-slate-500">
-                {filteredProductOptions.length} repuesto(s) disponibles en filtro
-              </span>
-            </div>
-          </div>
-
-          <div className="max-h-[460px] overflow-x-auto overflow-y-auto rounded-xl border border-slate-100">
-            <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
-              <thead className="sticky top-0 z-10 bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                <tr>
-                  <th className="min-w-[320px] px-3.5 py-2.5">Repuesto</th>
-                  <th className="px-3.5 py-2.5 text-right">
-                    Cantidad a pedir
-                  </th>
-                  <th className="px-3.5 py-2.5 text-right">
-                    Costo Unitario (USD)
-                  </th>
-                  <th className="px-3.5 py-2.5 text-right">
-                    Subtotal Fila (USD)
-                  </th>
-                  <th className="px-3.5 py-2.5 text-center">Quitar</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 bg-white">
-                {draftLines.length === 0 ? (
-                  <tr>
-                    <td
-                      colSpan={5}
-                      className="px-4 py-8 text-center text-xs text-slate-500"
-                    >
-                      La orden está vacía. Usa{' '}
-                      <span className="font-semibold text-[#0D9488]">
-                        + Agregar repuesto a la orden
-                      </span>{' '}
-                      o carga sugerencias desde{' '}
-                      <span className="font-semibold text-slate-700">
-                        Reposición Sugerida IA
-                      </span>
-                      .
-                    </td>
-                  </tr>
-                ) : (
-                  draftLines.map((line) => {
-                    const rowSubtotal = (
-                      Math.max(0, Number(line.qty) || 0) *
-                      Math.max(0, Number(line.unitCostUsd) || 0)
-                    ).toFixed(2)
-                    return (
-                      <tr key={line.id} className="hover:bg-slate-50/70">
-                        <td className="px-3.5 py-2.5">
-                          <ProductCombobox
-                            compact
-                            options={filteredProductOptions}
-                            value={line.code}
-                            onChange={(code) =>
-                              handleSelectDraftProduct(line.id, code)
-                            }
-                            ariaLabel="Buscar repuesto para orden de compra"
-                          />
-                        </td>
-                        <td className="px-3.5 py-2.5 text-right">
-                          <input
-                            type="number"
-                            min="1"
-                            aria-label={`Cantidad para ${line.code || 'repuesto'}`}
-                            value={line.qty}
-                            onChange={(e) =>
-                              handleUpdateDraftLine(line.id, {
-                                qty: e.target.value,
-                              })
-                            }
-                            className="w-24 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-right font-mono text-xs font-semibold tabular-nums text-slate-900"
-                          />
-                        </td>
-                        <td className="px-3.5 py-2.5 text-right">
-                          <input
-                            type="number"
-                            min="0.01"
-                            step="0.01"
-                            aria-label={`Costo unitario USD para ${line.code || 'repuesto'}`}
-                            value={line.unitCostUsd}
-                            onChange={(e) =>
-                              handleUpdateDraftLine(line.id, {
-                                unitCostUsd: e.target.value,
-                              })
-                            }
-                            className="w-28 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-right font-mono text-xs tabular-nums text-slate-900"
-                          />
-                        </td>
-                        <td className="px-3.5 py-2.5 text-right font-mono font-bold tabular-nums text-slate-900">
-                          {formatUsd(rowSubtotal)}
-                        </td>
-                        <td className="px-3.5 py-2.5 text-center">
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveDraftLine(line.id)}
-                            aria-label="Eliminar fila de la orden"
-                            className="inline-flex rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        </td>
-                      </tr>
-                    )
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-4 border-t border-slate-100 pt-4">
-            <div className="space-y-0.5 text-xs">
-              <p className="text-slate-500">
-                Resumen: <strong className="text-slate-800">{draftTotals.itemsCount}</strong> ítems ·{' '}
-                <strong className="text-slate-800">{draftTotals.totalUnits}</strong> unidades totales
-              </p>
-              <div className="flex flex-wrap items-baseline gap-3">
-                <span className="text-base font-bold text-slate-900">
-                  Total Orden: {formatUsd(draftTotals.totalUsd)}
-                </span>
-                <span className="font-mono text-xs font-semibold text-[#0D9488]">
-                  Equivalente BCV:{' '}
-                  {formatVes(
-                    convertUsdToVes(draftTotals.totalUsd, bcvRate.rate),
-                  )}
-                </span>
-              </div>
-            </div>
-
-            <button
-              type="submit"
-              className="rounded-lg bg-[#7A1622] px-5 py-2.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-[#61111B]"
-            >
-              Emitir Orden de Compra
-            </button>
-          </div>
-        </form>
-      )}
-
-      {/* Pestaña 2: Reposición Sugerida IA */}
-      {activeTab === 'REPOSICION_IA' && (
-        <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <Sparkles className="h-4 w-4 text-[#0D9488]" />
-              <div>
-                <h2 className="text-sm font-bold text-slate-900">
-                  Sugerencias de Reposición por Rotación y Stock Crítico
-                </h2>
-                <p className="text-xs text-slate-500">
-                  Selecciona varios repuestos para agruparlos en una nueva orden
-                  de compra.
-                </p>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              disabled={selectedSuggestionIds.length === 0}
-              onClick={() =>
-                loadSuggestionsIntoNewOrder(
-                  suggestions.filter((s) =>
-                    selectedSuggestionIds.includes(s.id),
-                  ),
-                )
+            <style>
+              {
+                '@keyframes karsys-toast-shrink { from { width: 100%; } to { width: 0%; } } @keyframes karsys-toast-in { from { transform: translateX(calc(100% + 1.5rem)); opacity: 0; } to { transform: translateX(0); opacity: 1; } } @keyframes karsys-toast-out { from { transform: translateX(0); opacity: 1; } to { transform: translateX(calc(100% + 1.5rem)); opacity: 0; } }'
               }
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#7A1622] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#61111B] disabled:cursor-not-allowed disabled:opacity-45"
-            >
-              <ShoppingBag className="h-3.5 w-3.5" />
-              <span>
-                Cargar seleccionados en Nueva Orden ({selectedSuggestionIds.length})
-              </span>
-            </button>
-          </div>
+            </style>
+            <div className="relative flex items-center gap-3 overflow-hidden px-4 py-3">
+              <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />
+              <p className="flex-1 text-xs font-medium text-slate-800">
+                {notice}
+              </p>
+              <button
+                type="button"
+                onClick={closeSuccessToast}
+                aria-label="Cerrar notificación"
+                className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+              >
+                <X className="h-4 w-4" />
+              </button>
+              <div
+                className="absolute bottom-0 left-0 h-1 bg-emerald-500"
+                style={{
+                  animation: 'karsys-toast-shrink 5000ms linear forwards',
+                }}
+              />
+            </div>
+          </div>,
+          document.body,
+        )}
 
-          <div className="max-h-[460px] overflow-x-auto overflow-y-auto rounded-xl border border-slate-100">
-            <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
-              <thead className="sticky top-0 z-10 bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                <tr>
-                  <th className="px-3 py-2.5 text-center">
-                    <input
-                      type="checkbox"
-                      aria-label="Seleccionar todas las sugerencias pendientes"
-                      checked={allPendingSelected}
-                      onChange={toggleSelectAllSuggestions}
-                      className="h-3.5 w-3.5 rounded border-slate-300 accent-[#7A1622]"
-                    />
-                  </th>
-                  <th className="px-3.5 py-2.5">Repuesto</th>
-                  <th className="px-3.5 py-2.5 text-right">Stock / Reorden</th>
-                  <th className="px-3.5 py-2.5 text-right">Cant. Sugerida</th>
-                  <th className="px-3.5 py-2.5">Proveedor Sugerido</th>
-                  <th className="px-3.5 py-2.5 text-right">Costo Est.</th>
-                  <th className="px-3.5 py-2.5 text-right">Acción</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 bg-white">
-                {suggestions.map((sug) => {
-                  const checked = selectedSuggestionIds.includes(sug.id)
-                  return (
-                    <tr
-                      key={sug.id}
-                      className={`hover:bg-slate-50/70 ${
-                        checked ? 'bg-[#7A1622]/[0.03]' : ''
-                      }`}
-                    >
-                      <td className="px-3 py-3 text-center">
-                        <input
-                          type="checkbox"
-                          disabled={sug.converted}
-                          checked={checked}
-                          onChange={() => toggleSuggestionSelection(sug.id)}
-                          aria-label={`Seleccionar ${sug.sku}`}
-                          className="h-3.5 w-3.5 rounded border-slate-300 accent-[#7A1622] disabled:opacity-40"
-                        />
-                      </td>
-                      <td className="px-3.5 py-3">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-mono font-bold text-[#7A1622]">
-                            {sug.sku}
-                          </span>
-                          <AiStatusBadge
-                            status="AI_SUGGESTION"
-                            confidence={sug.confidence}
-                          />
-                        </div>
-                        <p className="mt-0.5 font-semibold text-slate-900">
-                          {sug.name}
-                        </p>
-                        <p className="text-[11px] text-slate-500">
-                          {sug.reason}
-                        </p>
-                      </td>
-                      <td className="px-3.5 py-3 text-right font-mono tabular-nums">
-                        <span className="font-bold text-red-700">
-                          {sug.currentStock}
-                        </span>{' '}
-                        <span className="text-slate-400">
-                          / {sug.reorderPoint}
-                        </span>
-                      </td>
-                      <td className="px-3.5 py-3 text-right">
-                        <input
-                          type="number"
-                          min="1"
-                          disabled={sug.converted}
-                          aria-label={`Cantidad sugerida para ${sug.sku}`}
-                          value={sug.suggestedQty}
-                          onChange={(e) =>
-                            updateSuggestionQty(
-                              sug.id,
-                              Math.max(1, Number(e.target.value) || 1),
-                            )
-                          }
-                          className="w-20 rounded-lg border border-slate-300 bg-white px-2 py-1 text-right font-mono font-semibold tabular-nums text-slate-900 disabled:bg-slate-100"
-                        />
-                      </td>
-                      <td className="px-3.5 py-3">
-                        <p className="font-medium text-slate-800">
-                          {sug.supplierName}
-                        </p>
-                        <p className="text-[11px] text-slate-500">
-                          Entrega: {sug.leadTimeDays} días ·{' '}
-                          {formatUsd(sug.unitCostUsd)} c/u
-                        </p>
-                      </td>
-                      <td className="px-3.5 py-3 text-right font-mono font-bold tabular-nums text-slate-900">
-                        {formatUsd(
-                          (sug.suggestedQty * Number(sug.unitCostUsd)).toFixed(
-                            2,
-                          ),
-                        )}
-                      </td>
-                      <td className="px-3.5 py-3 text-right">
-                        {sug.converted ? (
-                          <span className="inline-flex rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
-                            Cargada en OC
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => loadSuggestionsIntoNewOrder([sug])}
-                            className="rounded-lg border border-[#0D9488] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0D9488] transition-colors hover:bg-[#0D9488]/10"
-                          >
-                            Cargar en orden
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
-
-      {/* Pestaña 3: Órdenes de Compra */}
+      {/* Pestaña 1: Órdenes de Compra */}
       {activeTab === 'ORDENES' && (
-        <section className="flex flex-col rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+        <section className="no-print flex flex-col rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-bold text-slate-900">
               Historial de Órdenes de Compra
             </h2>
             <div className="flex flex-wrap items-center gap-2 text-xs">
-              <div className="relative min-w-[230px]">
+              <div className="relative w-72">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
                 <input
-                  type="text"
+                  type="search"
                   value={poSearch}
                   onChange={(e) => {
                     setPoSearch(e.target.value)
                     setPoPage(1)
                   }}
-                  placeholder="Buscar por N° de orden o proveedor..."
+                  placeholder="Buscar orden o proveedor..."
                   className="w-full rounded-lg border border-slate-300 bg-white py-1.5 pl-8 pr-3 text-xs text-slate-900"
                 />
               </div>
@@ -1083,588 +768,914 @@ export function PurchasesPage() {
                 className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800"
               >
                 <option value="ALL">Todos los estados</option>
-                <option value="EMITIDA">Emitida</option>
-                <option value="PARCIAL">Parcial</option>
-                <option value="RECIBIDA">Recibida</option>
-                <option value="CANCELADA">Cancelada</option>
-                <option value="BORRADOR">Borrador</option>
+                <option value="PENDING_APPROVAL">Pendiente de aprobación</option>
+                <option value="APPROVED">Aprobada</option>
+                <option value="REJECTED">Rechazada</option>
+                <option value="PARTIALLY_RECEIVED">Parcial</option>
+                <option value="RECEIVED">Recibida</option>
+                <option value="CANCELLED">Cancelada</option>
+                <option value="DRAFT">Borrador</option>
               </select>
             </div>
           </div>
 
-          <div className="max-h-[460px] overflow-x-auto overflow-y-auto rounded-xl border border-slate-100">
-            <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
-              <thead className="sticky top-0 z-10 bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                <tr>
-                  <th className="px-3.5 py-2.5">N° Orden</th>
-                  <th className="px-3.5 py-2.5">Proveedor</th>
-                  <th className="px-3.5 py-2.5">Fecha</th>
-                  <th className="px-3.5 py-2.5">Estado</th>
-                  <th className="px-3.5 py-2.5 text-right">Ítems</th>
-                  <th className="px-3.5 py-2.5 text-right">Total (USD / Bs.)</th>
-                  <th className="px-3.5 py-2.5 text-right">Acción</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 bg-white">
-                {paginatedOrders.rows.length === 0 ? (
-                  <tr>
-                    <td
-                      colSpan={7}
-                      className="px-4 py-8 text-center text-xs text-slate-500"
-                    >
-                      No se encontraron órdenes de compra con el filtro actual.
-                    </td>
-                  </tr>
-                ) : (
-                  paginatedOrders.rows.map((po) => {
-                    const badge = STATUS_BADGE_MAP[po.status]
-                    return (
-                      <tr key={po.id} className="hover:bg-slate-50/70">
-                        <td className="px-3.5 py-2.5 font-mono font-bold text-[#7A1622]">
-                          {po.poNumber}
-                        </td>
-                        <td className="px-3.5 py-2.5 font-medium text-slate-800">
-                          {po.supplierName}
-                        </td>
-                        <td className="px-3.5 py-2.5 text-slate-500">
-                          {po.createdAt}
-                        </td>
-                        <td className="px-3.5 py-2.5">
-                          <span
-                            className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${badge.className}`}
-                          >
-                            {badge.label}
-                          </span>
-                        </td>
-                        <td className="px-3.5 py-2.5 text-right font-mono tabular-nums text-slate-700">
-                          {po.itemsCount}
-                        </td>
-                        <td className="px-3.5 py-2.5 text-right">
-                          <p className="font-mono font-bold tabular-nums text-slate-900">
-                            {formatUsd(po.totalUsd)}
-                          </p>
-                          <p className="font-mono text-[10px] text-slate-500">
-                            {formatVes(
-                              convertUsdToVes(po.totalUsd, bcvRate.rate),
-                            )}
-                          </p>
-                        </td>
-                        <td className="px-3.5 py-2.5 text-right">
-                          <div className="inline-flex items-center gap-1.5">
-                            {po.status === 'BORRADOR' && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  emitPurchaseOrder(po.id)
-                                  setNotice(
-                                    `Orden ${po.poNumber} emitida correctamente.`,
-                                  )
-                                }}
-                                className="rounded-lg bg-[#7A1622] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#61111B]"
-                              >
-                                Emitir
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => setDetailOrder(po)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition-colors hover:border-[#0D9488] hover:text-[#0D9488]"
-                            >
-                              <Eye className="h-3.5 w-3.5" />
-                              <span>Ver / Descargar</span>
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    )
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-
-          <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs text-slate-600">
-            <span>
-              Mostrando{' '}
-              <strong className="text-slate-900">
-                {paginatedOrders.startIdx}–{paginatedOrders.endIdx}
-              </strong>{' '}
-              de{' '}
-              <strong className="text-slate-900">
-                {paginatedOrders.totalCount}
-              </strong>
-            </span>
-
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="flex items-center gap-1">
-                <span className="text-[11px] font-medium text-slate-500">
-                  Mostrar:
-                </span>
-                {([10, 20, 50] as const).map((size) => (
-                  <button
-                    key={size}
-                    type="button"
-                    onClick={() => {
-                      setPoPageSize(size)
-                      setPoPage(1)
-                    }}
-                    className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
-                      poPageSize === size
-                        ? 'bg-[#7A1622] text-white'
-                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                    }`}
-                  >
-                    {size}
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={paginatedOrders.currentPage <= 1}
-                  onClick={() => setPoPage(paginatedOrders.currentPage - 1)}
-                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
-                >
-                  Anterior
-                </button>
-                <span className="font-mono text-[11px] text-slate-500">
-                  {paginatedOrders.currentPage}/{paginatedOrders.totalPages}
-                </span>
-                <button
-                  type="button"
-                  disabled={
-                    paginatedOrders.currentPage >= paginatedOrders.totalPages
-                  }
-                  onClick={() => setPoPage(paginatedOrders.currentPage + 1)}
-                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
-                >
-                  Siguiente
-                </button>
-              </div>
+          {ordersLoading ? (
+            <div className="flex items-center justify-center gap-2 py-12 text-xs text-slate-500">
+              <Loader2 className="h-4 w-4 animate-spin text-[#7A1622]" />
+              <span>Cargando órdenes de compra...</span>
             </div>
-          </div>
-        </section>
-      )}
-
-      {/* Pestaña 4: Proveedores */}
-      {activeTab === 'PROVEEDORES' && (
-        <div className="grid gap-5 lg:grid-cols-12">
-          <form
-            onSubmit={handleAddSupplier}
-            className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-4"
-          >
-            <div className="flex items-center gap-2">
-              <Building2 className="h-4 w-4 text-[#7A1622]" />
-              <h2 className="text-sm font-bold text-slate-900">
-                Registrar Proveedor
-              </h2>
+          ) : ordersError ? (
+            <div className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-700">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{ordersError}</span>
             </div>
-
-            <label className="block space-y-1 text-xs">
-              <span className="font-semibold text-slate-700">
-                Razón Social *
-              </span>
-              <input
-                type="text"
-                required
-                value={newSupplierName}
-                onChange={(e) => setNewSupplierName(e.target.value)}
-                placeholder="Ej. Distribuidora Central C.A."
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900"
-              />
-            </label>
-
-            <div className="grid gap-3 text-xs sm:grid-cols-2">
-              <label className="block space-y-1">
-                <span className="font-semibold text-slate-700">RIF *</span>
-                <input
-                  type="text"
-                  required
-                  value={newSupplierRif}
-                  onChange={(e) => setNewSupplierRif(e.target.value)}
-                  placeholder="J-30112233-4"
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-slate-900"
-                />
-              </label>
-
-              <label className="block space-y-1">
-                <span className="font-semibold text-slate-700">
-                  Teléfono / WhatsApp
-                </span>
-                <input
-                  type="text"
-                  value={newSupplierPhone}
-                  onChange={(e) => setNewSupplierPhone(e.target.value)}
-                  placeholder="+58 412-555-0199"
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900"
-                />
-              </label>
-            </div>
-
-            <label className="block space-y-1 text-xs">
-              <span className="font-semibold text-slate-700">
-                Correo electrónico
-              </span>
-              <input
-                type="email"
-                value={newSupplierEmail}
-                onChange={(e) => setNewSupplierEmail(e.target.value)}
-                placeholder="ventas@proveedor.com.ve"
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900"
-              />
-            </label>
-
-            <div className="grid gap-3 text-xs sm:grid-cols-2">
-              <label className="block space-y-1">
-                <span className="font-semibold text-slate-700">
-                  Categoría principal
-                </span>
-                <input
-                  type="text"
-                  value={newSupplierCategory}
-                  onChange={(e) => setNewSupplierCategory(e.target.value)}
-                  placeholder="Ej. Frenos y Filtros"
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900"
-                />
-              </label>
-
-              <label className="block space-y-1">
-                <span className="font-semibold text-slate-700">
-                  Tiempo de entrega (días)
-                </span>
-                <input
-                  type="number"
-                  min="1"
-                  value={newSupplierLeadTime}
-                  onChange={(e) => setNewSupplierLeadTime(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-slate-900"
-                />
-              </label>
-            </div>
-
-            <button
-              type="submit"
-              className="w-full rounded-lg bg-[#7A1622] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#61111B]"
-            >
-              Guardar Proveedor
-            </button>
-          </form>
-
-          <section className="flex flex-col rounded-xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-8">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-sm font-bold text-slate-900">
-                Directorio de Proveedores ({paginatedSuppliers.totalCount})
-              </h2>
-
-              <div className="relative min-w-[230px] text-xs">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-                <input
-                  type="text"
-                  value={supplierSearch}
-                  onChange={(e) => {
-                    setSupplierSearch(e.target.value)
-                    setSupplierPage(1)
-                  }}
-                  placeholder="Buscar por nombre, RIF o categoría..."
-                  className="w-full rounded-lg border border-slate-300 bg-white py-1.5 pl-8 pr-3 text-xs text-slate-900"
-                />
-              </div>
-            </div>
-
-            <div className="max-h-[460px] overflow-x-auto overflow-y-auto rounded-xl border border-slate-100">
-              <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
-                <thead className="sticky top-0 z-10 bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                  <tr>
-                    <th className="px-3.5 py-2.5">Razón Social y RIF</th>
-                    <th className="px-3.5 py-2.5">Categoría</th>
-                    <th className="px-3.5 py-2.5">Contacto</th>
-                    <th className="px-3.5 py-2.5 text-right">
-                      Tiempo de entrega
-                    </th>
-                    <th className="px-3.5 py-2.5 text-right">Desempeño</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 bg-white">
-                  {paginatedSuppliers.rows.length === 0 ? (
+          ) : (
+            <>
+              <div className="max-h-[420px] overflow-y-auto rounded-xl border border-slate-100">
+                <table className="w-full table-fixed divide-y divide-slate-200 text-left text-xs">
+                  <thead className="sticky top-0 z-10 bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-500">
                     <tr>
-                      <td
-                        colSpan={5}
-                        className="px-4 py-8 text-center text-xs text-slate-500"
-                      >
-                        No hay proveedores que coincidan con tu búsqueda.
-                      </td>
-                    </tr>
-                  ) : (
-                    paginatedSuppliers.rows.map((sup) => (
-                      <tr key={sup.id} className="hover:bg-slate-50/70">
-                        <td className="px-3.5 py-2.5">
-                          <p className="font-semibold text-slate-900">
-                            {sup.name}
-                          </p>
-                          <p className="font-mono text-[11px] text-slate-500">
-                            {sup.rif}
-                          </p>
-                        </td>
-                        <td className="px-3.5 py-2.5 text-slate-700">
-                          {sup.category ?? 'General'}
-                        </td>
-                        <td className="px-3.5 py-2.5">
-                          <p className="text-slate-700">{sup.phone}</p>
-                          {sup.email && (
-                            <p className="text-[11px] text-slate-500">
-                              {sup.email}
-                            </p>
-                          )}
-                        </td>
-                        <td className="px-3.5 py-2.5 text-right font-mono font-semibold text-slate-800">
-                          {sup.leadTimeDays} días
-                        </td>
-                        <td className="px-3.5 py-2.5 text-right">
-                          <span className="inline-flex rounded-full bg-[#0D9488]/10 px-2 py-0.5 text-[11px] font-semibold text-[#0D9488]">
-                            {sup.rating}
-                          </span>
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-
-            <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs text-slate-600">
-              <span>
-                Mostrando{' '}
-                <strong className="text-slate-900">
-                  {paginatedSuppliers.startIdx}–{paginatedSuppliers.endIdx}
-                </strong>{' '}
-                de{' '}
-                <strong className="text-slate-900">
-                  {paginatedSuppliers.totalCount}
-                </strong>
-              </span>
-
-              <div className="flex flex-wrap items-center gap-3">
-                <div className="flex items-center gap-1">
-                  <span className="text-[11px] font-medium text-slate-500">
-                    Mostrar:
-                  </span>
-                  {([10, 20, 50] as const).map((size) => (
-                    <button
-                      key={size}
-                      type="button"
-                      onClick={() => {
-                        setSupplierPageSize(size)
-                        setSupplierPage(1)
-                      }}
-                      className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
-                        supplierPageSize === size
-                          ? 'bg-[#7A1622] text-white'
-                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                      }`}
-                    >
-                      {size}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={paginatedSuppliers.currentPage <= 1}
-                    onClick={() =>
-                      setSupplierPage(paginatedSuppliers.currentPage - 1)
-                    }
-                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
-                  >
-                    Anterior
-                  </button>
-                  <span className="font-mono text-[11px] text-slate-500">
-                    {paginatedSuppliers.currentPage}/
-                    {paginatedSuppliers.totalPages}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={
-                      paginatedSuppliers.currentPage >=
-                      paginatedSuppliers.totalPages
-                    }
-                    onClick={() =>
-                      setSupplierPage(paginatedSuppliers.currentPage + 1)
-                    }
-                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
-                  >
-                    Siguiente
-                  </button>
-                </div>
-              </div>
-            </div>
-          </section>
-        </div>
-      )}
-
-      {/* Modal de Detalle y Descarga de Orden de Compra */}
-      {detailOrder && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-[1px]"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="po-detail-title"
-        >
-          <div className="flex max-h-[90vh] w-full max-w-2xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
-              <div>
-                <h3
-                  id="po-detail-title"
-                  className="font-mono text-base font-bold text-[#7A1622]"
-                >
-                  {detailOrder.poNumber}
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Detalle oficial de Orden de Compra · {detailOrder.createdAt}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setDetailOrder(null)}
-                aria-label="Cerrar detalle de orden"
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="space-y-4 overflow-y-auto p-6 text-xs">
-              <div className="grid gap-3 rounded-xl border border-slate-200 bg-[#F8F9FA] p-4 sm:grid-cols-2">
-                <div>
-                  <p className="text-[11px] font-semibold uppercase text-slate-400">
-                    Proveedor
-                  </p>
-                  <p className="font-bold text-slate-900">
-                    {detailOrder.supplierName}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-[11px] font-semibold uppercase text-slate-400">
-                    RIF
-                  </p>
-                  <p className="font-mono font-semibold text-slate-800">
-                    {detailOrder.supplierRif ?? 'Por confirmar'}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-[11px] font-semibold uppercase text-slate-400">
-                    Condición de Pago
-                  </p>
-                  <p className="font-medium text-slate-800">
-                    {detailOrder.paymentCondition ?? 'Contado / Prepago'}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-[11px] font-semibold uppercase text-slate-400">
-                    Estado
-                  </p>
-                  <span
-                    className={`mt-0.5 inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${STATUS_BADGE_MAP[detailOrder.status].className}`}
-                  >
-                    {STATUS_BADGE_MAP[detailOrder.status].label}
-                  </span>
-                </div>
-              </div>
-
-              {detailOrder.notes && (
-                <p className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs text-slate-600">
-                  <strong className="text-slate-800">Observaciones:</strong>{' '}
-                  {detailOrder.notes}
-                </p>
-              )}
-
-              <div className="max-h-64 overflow-x-auto overflow-y-auto rounded-xl border border-slate-200">
-                <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
-                  <thead className="sticky top-0 z-10 bg-slate-50 text-[11px] font-bold uppercase text-slate-500">
-                    <tr>
-                      <th className="px-3 py-2">Código</th>
-                      <th className="px-3 py-2">Repuesto</th>
-                      <th className="px-3 py-2 text-right">Cant.</th>
-                      <th className="px-3 py-2 text-right">Costo Unit.</th>
-                      <th className="px-3 py-2 text-right">Subtotal</th>
+                      <th className="w-[14%] px-3 py-2.5">N° Orden</th>
+                      <th className="w-[26%] px-3 py-2.5">Proveedor</th>
+                      <th className="w-[10%] px-3 py-2.5">Fecha</th>
+                      <th className="w-[18%] px-3 py-2.5">Estado</th>
+                      <th className="w-[7%] px-2 py-2.5 text-right">Ítems</th>
+                      <th className="w-[14%] px-3 py-2.5 text-right">
+                        Total (USD / Bs.)
+                      </th>
+                      <th className="w-[11%] px-3 py-2.5 text-right">
+                        Acción
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 bg-white">
-                    {detailOrder.items && detailOrder.items.length > 0 ? (
-                      detailOrder.items.map((item) => (
-                        <tr key={item.code}>
-                          <td className="px-3 py-2 font-mono font-bold text-[#7A1622]">
-                            {item.code}
-                          </td>
-                          <td className="px-3 py-2 text-slate-800">
-                            {item.name}
-                          </td>
-                          <td className="px-3 py-2 text-right font-mono tabular-nums">
-                            {item.qty}
-                          </td>
-                          <td className="px-3 py-2 text-right font-mono tabular-nums">
-                            {formatUsd(item.unitCostUsd)}
-                          </td>
-                          <td className="px-3 py-2 text-right font-mono font-bold tabular-nums text-slate-900">
-                            {formatUsd(
-                              (item.qty * Number(item.unitCostUsd)).toFixed(2),
-                            )}
-                          </td>
-                        </tr>
-                      ))
-                    ) : (
+                    {paginatedOrders.rows.length === 0 ? (
                       <tr>
                         <td
-                          colSpan={5}
-                          className="px-3 py-4 text-center text-slate-500"
+                          colSpan={7}
+                          className="px-4 py-8 text-center text-xs text-slate-500"
                         >
-                          Orden consolidada ({detailOrder.itemsCount} ítems).
+                          No hay órdenes de compra que coincidan con el filtro
+                          actual.
                         </td>
                       </tr>
+                    ) : (
+                      paginatedOrders.rows.map((po) => {
+                        const badge = STATUS_BADGE_MAP[po.status]
+                        return (
+                          <tr
+                            key={po.publicId}
+                            className="hover:bg-slate-50/70"
+                          >
+                            <td className="truncate px-3 py-2.5 font-mono font-bold text-[#7A1622]">
+                              {po.orderNumber}
+                            </td>
+                            <td className="truncate px-3 py-2.5">
+                              <p className="truncate font-medium text-slate-800">
+                                {po.supplier.name}
+                              </p>
+                              {po.supplier.taxId && (
+                                <p className="font-mono text-[10px] text-slate-500">
+                                  {po.supplier.taxId}
+                                </p>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 text-slate-500">
+                              {formatDateShort(po.createdAt)}
+                            </td>
+                            <td className="px-3 py-2.5">
+                              <span
+                                className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${badge.className}`}
+                              >
+                                {badge.label}
+                              </span>
+                            </td>
+                            <td className="px-2 py-2.5 text-right font-mono tabular-nums text-slate-700">
+                              {po.purchaseLines.length}
+                            </td>
+                            <td className="px-3 py-2.5 text-right">
+                              <p className="font-mono font-bold tabular-nums text-slate-900">
+                                {formatUsd(po.totalUsd)}
+                              </p>
+                              <p className="font-mono text-[10px] text-slate-500">
+                                {formatVes(
+                                  convertUsdToVes(po.totalUsd, bcvRate.rate),
+                                )}
+                              </p>
+                            </td>
+                            <td className="px-3 py-2.5 text-right">
+                              <button
+                                type="button"
+                                onClick={() => void openOrderDetail(po.publicId)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition-colors hover:border-[#0D9488] hover:text-[#0D9488]"
+                              >
+                                <Eye className="h-3.5 w-3.5" />
+                                <span>Detalle</span>
+                              </button>
+                            </td>
+                          </tr>
+                        )
+                      })
                     )}
                   </tbody>
                 </table>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-50 px-4 py-3">
-                <div>
-                  <p className="text-xs font-bold text-slate-900">
-                    Total Orden: {formatUsd(detailOrder.totalUsd)}
-                  </p>
-                  <p className="font-mono text-[11px] font-semibold text-[#0D9488]">
-                    Equivalente BCV:{' '}
-                    {formatVes(
-                      convertUsdToVes(detailOrder.totalUsd, bcvRate.rate),
-                    )}
-                  </p>
-                </div>
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs text-slate-600">
+                <span>
+                  Mostrando{' '}
+                  <strong className="text-slate-900">
+                    {paginatedOrders.startIdx}–{paginatedOrders.endIdx}
+                  </strong>{' '}
+                  de{' '}
+                  <strong className="text-slate-900">
+                    {paginatedOrders.totalCount}
+                  </strong>
+                </span>
 
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => window.print()}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                  >
-                    <Printer className="h-3.5 w-3.5" />
-                    <span>Imprimir</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      downloadPurchaseOrderHtml(detailOrder, bcvRate.rate)
-                    }
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#0D9488] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0B7D72]"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    <span>Descargar Orden</span>
-                  </button>
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex items-center gap-1">
+                    <span className="text-[11px] font-medium text-slate-500">
+                      Mostrar:
+                    </span>
+                    {([10, 20, 50] as const).map((size) => (
+                      <button
+                        key={size}
+                        type="button"
+                        onClick={() => {
+                          setPoPageSize(size)
+                          setPoPage(1)
+                        }}
+                        className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                          poPageSize === size
+                            ? 'bg-[#7A1622] text-white'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                        }`}
+                      >
+                        {size}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={paginatedOrders.currentPage <= 1}
+                      onClick={() => setPoPage(paginatedOrders.currentPage - 1)}
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      Anterior
+                    </button>
+                    <span className="font-mono text-[11px] text-slate-500">
+                      {paginatedOrders.currentPage}/{paginatedOrders.totalPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={
+                        paginatedOrders.currentPage >=
+                        paginatedOrders.totalPages
+                      }
+                      onClick={() => setPoPage(paginatedOrders.currentPage + 1)}
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      Siguiente
+                    </button>
+                  </div>
                 </div>
               </div>
+            </>
+          )}
+        </section>
+      )}
+
+      {/* Pestaña 2: Sugerencias de Reposición (fórmula determinista por punto de pedido) */}
+      {activeTab === 'SUGERENCIAS' && (
+        <section className="no-print space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">
+                Repuestos por debajo del punto de pedido
+              </h2>
+              <p className="text-xs text-slate-500">
+                Cálculo según existencia disponible, órdenes pendientes y
+                máximo configurado por almacén.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              disabled={selectedProductIds.length === 0}
+              onClick={() =>
+                createOrderFromSuggestions(
+                  suggestions.filter((s) =>
+                    selectedProductIds.includes(s.productId),
+                  ),
+                )
+              }
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#7A1622] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#61111B] disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <ShoppingBag className="h-3.5 w-3.5" />
+              <span>
+                Crear orden con seleccionados ({selectedProductIds.length})
+              </span>
+            </button>
+          </div>
+
+          {suggestionsLoading ? (
+            <div className="flex items-center justify-center gap-2 py-12 text-xs text-slate-500">
+              <Loader2 className="h-4 w-4 animate-spin text-[#7A1622]" />
+              <span>Cargando sugerencias de reposición...</span>
+            </div>
+          ) : suggestionsError ? (
+            <div className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-700">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{suggestionsError}</span>
+            </div>
+          ) : (
+            <div className="max-h-[420px] overflow-y-auto rounded-xl border border-slate-100">
+              <table className="w-full table-fixed divide-y divide-slate-200 text-left text-xs">
+                <thead className="sticky top-0 z-10 bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  <tr>
+                    <th className="w-[5%] px-2 py-2.5 text-center">
+                      <input
+                        type="checkbox"
+                        aria-label="Seleccionar todas las sugerencias"
+                        checked={allSuggestionsSelected}
+                        onChange={toggleSelectAllSuggestions}
+                        className="h-3.5 w-3.5 rounded border-slate-300 accent-[#7A1622]"
+                      />
+                    </th>
+                    <th className="w-[31%] px-3 py-2.5">Repuesto</th>
+                    <th className="w-[10%] px-2 py-2.5 text-right">Disp.</th>
+                    <th className="w-[10%] px-2 py-2.5 text-right">Pend.</th>
+                    <th className="w-[12%] px-2 py-2.5 text-right">
+                      Mín. / Máx.
+                    </th>
+                    <th className="w-[14%] px-3 py-2.5">Proveedor pref.</th>
+                    <th className="w-[10%] px-2 py-2.5 text-right">
+                      Sugerida
+                    </th>
+                    <th className="w-[8%] px-2 py-2.5 text-right">Acción</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 bg-white">
+                  {suggestions.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={8}
+                        className="px-4 py-8 text-center text-xs text-slate-500"
+                      >
+                        No hay repuestos por debajo del punto de pedido en este
+                        momento.
+                      </td>
+                    </tr>
+                  ) : (
+                    suggestions.map((sug) => {
+                      const checked = selectedProductIds.includes(sug.productId)
+                      const supplierName = sug.preferredSupplierId
+                        ? (supplierNameById.get(sug.preferredSupplierId) ??
+                          `Proveedor #${sug.preferredSupplierId}`)
+                        : 'Sin asignar'
+                      return (
+                        <tr
+                          key={`${sug.productId}-${sug.warehouseId}`}
+                          className={`hover:bg-slate-50/70 ${
+                            checked ? 'bg-[#7A1622]/[0.03]' : ''
+                          }`}
+                        >
+                          <td className="px-2 py-2.5 text-center">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleSuggestion(sug.productId)}
+                              aria-label={`Seleccionar ${sug.internalSku}`}
+                              className="h-3.5 w-3.5 rounded border-slate-300 accent-[#7A1622]"
+                            />
+                          </td>
+                          <td className="truncate px-3 py-2.5">
+                            <span className="font-mono font-bold text-[#7A1622]">
+                              {sug.internalSku}
+                            </span>
+                            <p className="truncate font-medium text-slate-900">
+                              {sug.productName}
+                            </p>
+                          </td>
+                          <td className="px-2 py-2.5 text-right font-mono font-bold tabular-nums text-red-700">
+                            {sug.available}
+                          </td>
+                          <td className="px-2 py-2.5 text-right font-mono tabular-nums text-slate-600">
+                            {sug.pending}
+                          </td>
+                          <td className="px-2 py-2.5 text-right font-mono tabular-nums text-slate-600">
+                            {sug.minQty} / {sug.maxQty}
+                          </td>
+                          <td className="truncate px-3 py-2.5 text-slate-700">
+                            {supplierName}
+                          </td>
+                          <td className="px-2 py-2.5 text-right">
+                            <input
+                              type="number"
+                              min="0.001"
+                              step="any"
+                              aria-label={`Cantidad sugerida para ${sug.internalSku}`}
+                              value={
+                                editedQtyBySku[sug.productId] ??
+                                sug.suggestedQty
+                              }
+                              onChange={(e) =>
+                                setEditedQtyBySku((prev) => ({
+                                  ...prev,
+                                  [sug.productId]: e.target.value,
+                                }))
+                              }
+                              className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 text-right font-mono font-semibold tabular-nums text-slate-900"
+                            />
+                          </td>
+                          <td className="px-2 py-2.5 text-right">
+                            <button
+                              type="button"
+                              onClick={() => createOrderFromSuggestions([sug])}
+                              className="rounded-lg border border-[#0D9488] bg-white px-2 py-1 text-[11px] font-semibold text-[#0D9488] transition-colors hover:bg-[#0D9488]/10"
+                            >
+                              Ordenar
+                            </button>
+                          </td>
+                        </tr>
+                      )
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Pestaña 3: Proveedores */}
+      {activeTab === 'PROVEEDORES' && (
+        <section className="no-print flex flex-col rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-slate-900">
+              Directorio de Proveedores Activos ({paginatedSuppliers.totalCount}
+              )
+            </h2>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <div className="relative w-64">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="search"
+                  value={supplierSearch}
+                  onChange={(e) => {
+                    setSupplierSearch(e.target.value)
+                    setSupplierPage(1)
+                  }}
+                  placeholder="Buscar por nombre, RIF o contacto..."
+                  className="w-full rounded-lg border border-slate-300 bg-white py-1.5 pl-8 pr-3 text-xs text-slate-900"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={handleOpenSupplierModal}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#7A1622] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#61111B]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Nuevo Proveedor</span>
+              </button>
             </div>
           </div>
-        </div>
+
+          {suppliersLoading ? (
+            <div className="flex items-center justify-center gap-2 py-12 text-xs text-slate-500">
+              <Loader2 className="h-4 w-4 animate-spin text-[#7A1622]" />
+              <span>Cargando proveedores...</span>
+            </div>
+          ) : suppliersError ? (
+            <div className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-700">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{suppliersError}</span>
+            </div>
+          ) : (
+            <>
+              <div className="max-h-[420px] overflow-y-auto rounded-xl border border-slate-100">
+                <table className="w-full table-fixed divide-y divide-slate-200 text-left text-xs">
+                  <thead className="sticky top-0 z-10 bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                    <tr>
+                      <th className="w-[28%] px-3 py-2.5">
+                        Razón Social y RIF
+                      </th>
+                      <th className="w-[24%] px-3 py-2.5">Contacto</th>
+                      <th className="w-[14%] px-3 py-2.5 text-right">
+                        Entrega (días)
+                      </th>
+                      <th className="w-[34%] px-3 py-2.5">
+                        Condiciones de compra
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 bg-white">
+                    {paginatedSuppliers.rows.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={4}
+                          className="px-4 py-8 text-center text-xs text-slate-500"
+                        >
+                          No hay proveedores que coincidan con tu búsqueda.
+                        </td>
+                      </tr>
+                    ) : (
+                      paginatedSuppliers.rows.map((sup) => (
+                        <tr key={sup.publicId} className="hover:bg-slate-50/70">
+                          <td className="truncate px-3 py-2.5">
+                            <p className="truncate font-semibold text-slate-900">
+                              {sup.name}
+                            </p>
+                            <p className="font-mono text-[11px] text-slate-500">
+                              {sup.taxId ?? 'Sin RIF registrado'}
+                            </p>
+                          </td>
+                          <td className="truncate px-3 py-2.5">
+                            <p className="truncate text-slate-700">
+                              {sup.phone ?? '—'}
+                            </p>
+                            {sup.email && (
+                              <p className="truncate text-[11px] text-slate-500">
+                                {sup.email}
+                              </p>
+                            )}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono font-semibold text-slate-800">
+                            {sup.supplierLeadTimeDays != null
+                              ? `${sup.supplierLeadTimeDays} días`
+                              : '—'}
+                          </td>
+                          <td className="px-3 py-2.5 text-slate-600">
+                            <p className="line-clamp-2">
+                              {sup.supplierConditions?.trim() ||
+                                'Sin condiciones registradas'}
+                            </p>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs text-slate-600">
+                <span>
+                  Mostrando{' '}
+                  <strong className="text-slate-900">
+                    {paginatedSuppliers.startIdx}–{paginatedSuppliers.endIdx}
+                  </strong>{' '}
+                  de{' '}
+                  <strong className="text-slate-900">
+                    {paginatedSuppliers.totalCount}
+                  </strong>
+                </span>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex items-center gap-1">
+                    <span className="text-[11px] font-medium text-slate-500">
+                      Mostrar:
+                    </span>
+                    {([10, 20, 50] as const).map((size) => (
+                      <button
+                        key={size}
+                        type="button"
+                        onClick={() => {
+                          setSupplierPageSize(size)
+                          setSupplierPage(1)
+                        }}
+                        className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                          supplierPageSize === size
+                            ? 'bg-[#7A1622] text-white'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                        }`}
+                      >
+                        {size}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={paginatedSuppliers.currentPage <= 1}
+                      onClick={() =>
+                        setSupplierPage(paginatedSuppliers.currentPage - 1)
+                      }
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      Anterior
+                    </button>
+                    <span className="font-mono text-[11px] text-slate-500">
+                      {paginatedSuppliers.currentPage}/
+                      {paginatedSuppliers.totalPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={
+                        paginatedSuppliers.currentPage >=
+                        paginatedSuppliers.totalPages
+                      }
+                      onClick={() =>
+                        setSupplierPage(paginatedSuppliers.currentPage + 1)
+                      }
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      Siguiente
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+        </section>
       )}
+
+      {/* Modal de Detalle e Impresión PDF (@media print) */}
+      {isDetailOpen &&
+        createPortal(
+          <div
+            className="po-print-overlay fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-[1px]"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="po-detail-title"
+          >
+            <div className="po-print-area flex max-h-[90vh] w-full max-w-3xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl">
+              <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[#7A1622]">
+                    Karsys Motriz · Orden de Compra
+                  </p>
+                  <h3
+                    id="po-detail-title"
+                    className="font-mono text-base font-bold text-slate-900"
+                  >
+                    {detailOrder?.orderNumber ?? 'Cargando orden...'}
+                  </h3>
+                  {detailOrder && (
+                    <p className="text-xs text-slate-500">
+                      Fecha: {formatDateShort(detailOrder.createdAt)} · Moneda:{' '}
+                      {detailOrder.currency.code}
+                    </p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsDetailOpen(false)}
+                  aria-label="Cerrar detalle de orden"
+                  className="no-print rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="space-y-4 overflow-y-auto p-6 text-xs">
+                {detailLoading ? (
+                  <div className="flex items-center justify-center gap-2 py-10 text-slate-500">
+                    <Loader2 className="h-4 w-4 animate-spin text-[#7A1622]" />
+                    <span>Cargando detalle de la orden...</span>
+                  </div>
+                ) : detailError ? (
+                  <div className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 font-medium text-red-700">
+                    <AlertCircle className="h-4 w-4 shrink-0" />
+                    <span>{detailError}</span>
+                  </div>
+                ) : detailOrder ? (
+                  <>
+                    <div className="grid gap-3 rounded-xl border border-slate-200 bg-[#F8F9FA] p-4 sm:grid-cols-2">
+                      <div>
+                        <p className="text-[11px] font-semibold uppercase text-slate-400">
+                          Proveedor
+                        </p>
+                        <p className="font-bold text-slate-900">
+                          {detailOrder.supplier.name}
+                        </p>
+                        <p className="font-mono text-[11px] text-slate-600">
+                          {detailOrder.supplier.taxId ?? 'Sin RIF registrado'}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[11px] font-semibold uppercase text-slate-400">
+                          Estado
+                        </p>
+                        <span
+                          className={`mt-1 inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${STATUS_BADGE_MAP[detailOrder.status].className}`}
+                        >
+                          {STATUS_BADGE_MAP[detailOrder.status].label}
+                        </span>
+                      </div>
+                      <div>
+                        <p className="text-[11px] font-semibold uppercase text-slate-400">
+                          Tiempo de entrega estimado
+                        </p>
+                        <p className="font-medium text-slate-800">
+                          {detailOrder.supplier.supplierLeadTimeDays != null
+                            ? `${detailOrder.supplier.supplierLeadTimeDays} días`
+                            : 'No especificado'}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[11px] font-semibold uppercase text-slate-400">
+                          Condiciones del proveedor
+                        </p>
+                        <p className="text-slate-700">
+                          {detailOrder.supplier.supplierConditions?.trim() ||
+                            'Sin condiciones registradas'}
+                        </p>
+                      </div>
+                    </div>
+
+                    {detailOrder.justification && (
+                      <p className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs text-slate-600">
+                        <strong className="text-slate-800">
+                          Justificación:
+                        </strong>{' '}
+                        {detailOrder.justification}
+                      </p>
+                    )}
+
+                    {detailOrder.reviewReason && (
+                      <p className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-900">
+                        <strong>Observación de revisión:</strong>{' '}
+                        {detailOrder.reviewReason}
+                      </p>
+                    )}
+
+                    <div className="max-h-[40vh] overflow-y-auto rounded-xl border border-slate-200">
+                      <table className="w-full table-fixed divide-y divide-slate-200 text-left text-xs">
+                        <thead className="sticky top-0 z-10 bg-slate-50 text-[11px] font-bold uppercase text-slate-500">
+                          <tr>
+                            <th className="w-[18%] px-3 py-2">Código</th>
+                            <th className="w-[34%] px-3 py-2">Repuesto</th>
+                            <th className="w-[11%] px-2 py-2 text-right">
+                              Pedida
+                            </th>
+                            <th className="w-[11%] px-2 py-2 text-right">
+                              Recibida
+                            </th>
+                            <th className="w-[13%] px-2 py-2 text-right">
+                              Costo Unit.
+                            </th>
+                            <th className="w-[13%] px-3 py-2 text-right">
+                              Subtotal
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 bg-white">
+                          {detailOrder.purchaseLines.map((line) => (
+                            <tr key={line.publicId}>
+                              <td className="truncate px-3 py-2 font-mono font-bold text-[#7A1622]">
+                                {line.product?.internalSku ?? line.productId}
+                              </td>
+                              <td className="truncate px-3 py-2 text-slate-800">
+                                {line.product?.name ?? 'Repuesto'}
+                              </td>
+                              <td className="px-2 py-2 text-right font-mono tabular-nums">
+                                {line.orderedQty}
+                              </td>
+                              <td className="px-2 py-2 text-right font-mono tabular-nums text-slate-600">
+                                {line.receivedQty}
+                              </td>
+                              <td className="px-2 py-2 text-right font-mono tabular-nums">
+                                {line.unitCostUsd
+                                  ? formatUsd(line.unitCostUsd)
+                                  : '—'}
+                              </td>
+                              <td className="px-3 py-2 text-right font-mono font-bold tabular-nums text-slate-900">
+                                {formatUsd(line.subtotalUsd)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-50 px-4 py-3">
+                      <div>
+                        <p className="text-xs font-bold text-slate-900">
+                          Total Orden: {formatUsd(detailOrder.totalUsd)}
+                        </p>
+                        <p className="font-mono text-[11px] font-semibold text-[#0D9488]">
+                          Equivalente BCV:{' '}
+                          {formatVes(
+                            convertUsdToVes(detailOrder.totalUsd, bcvRate.rate),
+                          )}
+                        </p>
+                      </div>
+
+                      <div className="no-print flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setIsDetailOpen(false)}
+                          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                        >
+                          Cerrar
+                        </button>
+                        {detailOrder.purchaseLines.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => handleRepeatOrder(detailOrder)}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-[#0D9488] bg-white px-3 py-2 text-xs font-semibold text-[#0D9488] transition-colors hover:bg-[#0D9488]/10"
+                          >
+                            <ShoppingBag className="h-3.5 w-3.5" />
+                            <span>Repetir Orden</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => window.print()}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#7A1622] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#61111B]"
+                        >
+                          <Printer className="h-3.5 w-3.5" />
+                          <span>Imprimir / Guardar PDF</span>
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                ) : null}
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
+      {/* Modal de alta real de Proveedor (createPartner) */}
+      {isSupplierModalOpen &&
+        createPortal(
+          <div
+            className="no-print fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-[1px]"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="new-supplier-modal-title"
+          >
+            <div className="flex max-h-[90vh] w-full max-w-lg flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl">
+              <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
+                <div>
+                  <h3
+                    id="new-supplier-modal-title"
+                    className="text-base font-bold text-slate-900"
+                  >
+                    Nuevo Proveedor
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Registra un proveedor activo en el directorio de compras.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsSupplierModalOpen(false)}
+                  aria-label="Cerrar modal de nuevo proveedor"
+                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <form
+                onSubmit={handleCreateSupplier}
+                className="space-y-3 overflow-y-auto px-6 py-4 text-xs"
+              >
+                {supplierFormError && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 font-medium text-red-700"
+                  >
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <span>{supplierFormError}</span>
+                  </div>
+                )}
+
+                <label className="block space-y-1">
+                  <span className="font-semibold text-slate-700">
+                    Razón Social *
+                  </span>
+                  <input
+                    type="text"
+                    required
+                    value={supplierFormName}
+                    onChange={(e) => setSupplierFormName(e.target.value)}
+                    placeholder="Ej. Distribuidora Central C.A."
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900"
+                  />
+                </label>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="block space-y-1">
+                    <span className="font-semibold text-slate-700">
+                      RIF / Cédula
+                    </span>
+                    <input
+                      type="text"
+                      value={supplierFormTaxId}
+                      onChange={(e) => setSupplierFormTaxId(e.target.value)}
+                      placeholder="J-30112233-4"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-slate-900"
+                    />
+                  </label>
+
+                  <label className="block space-y-1">
+                    <span className="font-semibold text-slate-700">
+                      Teléfono
+                    </span>
+                    <input
+                      type="text"
+                      value={supplierFormPhone}
+                      onChange={(e) => setSupplierFormPhone(e.target.value)}
+                      placeholder="+58 412-555-0199"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900"
+                    />
+                  </label>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="block space-y-1">
+                    <span className="font-semibold text-slate-700">
+                      Correo electrónico
+                    </span>
+                    <input
+                      type="email"
+                      value={supplierFormEmail}
+                      onChange={(e) => setSupplierFormEmail(e.target.value)}
+                      placeholder="ventas@proveedor.com"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900"
+                    />
+                  </label>
+
+                  <label className="block space-y-1">
+                    <span className="font-semibold text-slate-700">
+                      Tiempo de entrega (días)
+                    </span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={365}
+                      step={1}
+                      value={supplierFormLeadTime}
+                      onChange={(e) => setSupplierFormLeadTime(e.target.value)}
+                      placeholder="Ej. 5"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-slate-900"
+                    />
+                  </label>
+                </div>
+
+                <label className="block space-y-1">
+                  <span className="font-semibold text-slate-700">
+                    Dirección
+                  </span>
+                  <input
+                    type="text"
+                    value={supplierFormAddress}
+                    onChange={(e) => setSupplierFormAddress(e.target.value)}
+                    placeholder="Ej. Zona Industrial I, Barquisimeto"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="font-semibold text-slate-700">
+                    Condiciones de compra
+                  </span>
+                  <textarea
+                    rows={3}
+                    maxLength={2000}
+                    value={supplierFormConditions}
+                    onChange={(e) => setSupplierFormConditions(e.target.value)}
+                    placeholder="Ej. Crédito 15 días previa aprobación, despacho en almacén principal."
+                    className="w-full resize-none rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900"
+                  />
+                </label>
+
+                <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-3">
+                  <button
+                    type="button"
+                    onClick={() => setIsSupplierModalOpen(false)}
+                    className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={supplierFormSubmitting}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#7A1622] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#61111B] disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {supplierFormSubmitting && (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    )}
+                    <span>
+                      {supplierFormSubmitting
+                        ? 'Guardando...'
+                        : 'Guardar Proveedor'}
+                    </span>
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>,
+          document.body,
+        )}
     </div>
   )
 }
