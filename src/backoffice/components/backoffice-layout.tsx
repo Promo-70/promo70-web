@@ -129,10 +129,25 @@ export function BackofficeLayout() {
 
   const currentRoute = useMemo(() => {
     const normalizedPath = location.pathname.replace(/\/+$/, '') || '/admin'
-    return (
-      BACKOFFICE_ROUTES.find((route) => route.path === normalizedPath) ??
-      BACKOFFICE_ROUTES[0]
+    const exactMatch = BACKOFFICE_ROUTES.find(
+      (route) => route.path === normalizedPath,
     )
+    if (exactMatch) {
+      return exactMatch
+    }
+    const prefixMatch = BACKOFFICE_ROUTES.filter(
+      (route) =>
+        route.path !== '/admin' && normalizedPath.startsWith(`${route.path}/`),
+    ).sort((a, b) => b.path.length - a.path.length)[0]
+    return prefixMatch ?? BACKOFFICE_ROUTES[0]
+  }, [location.pathname])
+
+  const subPageLabel = useMemo(() => {
+    const normalizedPath = location.pathname.replace(/\/+$/, '') || '/admin'
+    if (normalizedPath === '/admin/inventario/compras/nueva') {
+      return 'Nueva Orden de Compra'
+    }
+    return null
   }, [location.pathname])
 
   const handleLogout = () => {
@@ -360,9 +375,25 @@ export function BackofficeLayout() {
                   {currentRoute.group}
                 </span>
                 <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
-                <span className="font-bold tracking-tight text-slate-900">
-                  {currentRoute.shortLabel}
-                </span>
+                {subPageLabel ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => navigate(currentRoute.path)}
+                      className="font-medium text-slate-500 transition-colors hover:text-slate-900"
+                    >
+                      {currentRoute.shortLabel}
+                    </button>
+                    <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+                    <span className="font-bold tracking-tight text-slate-900">
+                      {subPageLabel}
+                    </span>
+                  </>
+                ) : (
+                  <span className="font-bold tracking-tight text-slate-900">
+                    {currentRoute.shortLabel}
+                  </span>
+                )}
               </nav>
             </div>
           }

@@ -115,3 +115,36 @@ code {
   background: var(--code-bg);
   color: var(--text-h);
 }
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+
+  .po-print-overlay {
+    position: static !important;
+    background: transparent !important;
+    backdrop-filter: none !important;
+    padding: 0 !important;
+  }
+
+  .po-print-area,
+  .po-print-area * {
+    visibility: visible;
+  }
+
+  .po-print-area {
+    position: absolute;
+    inset: 0;
+    width: 100% !important;
+    max-width: 100% !important;
+    max-height: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+}

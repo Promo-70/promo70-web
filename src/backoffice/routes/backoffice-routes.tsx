@@ -14,6 +14,7 @@ import { InventoryMovementsPage } from '../pages/inventory-movements-page'
 import { InvoicingPage } from '../pages/invoicing-page'
 import { OrdersDispatchPage } from '../pages/orders-dispatch-page'
 import { PosPage } from '../pages/pos-page'
+import { PurchaseOrderCreatePage } from '../pages/purchase-order-create-page'
 import { PurchasesPage } from '../pages/purchases-page'
 import { ReceivablesPage } from '../pages/receivables-page'
 import { RmaPage } from '../pages/rma-page'
@@ -55,6 +56,9 @@ function renderScreenElement(routeMeta: BackofficeRouteMeta): ReactNode {
  */
 export function BackofficeRoutes() {
   const subRoutes = BACKOFFICE_ROUTES.filter((route) => route.code !== 'BO-01')
+  const purchasingRoute = BACKOFFICE_ROUTES.find(
+    (route) => route.code === 'BO-10',
+  )
 
   return (
     <BackofficeAuthProvider>
@@ -91,6 +95,20 @@ export function BackofficeRoutes() {
                 />
               )
             })}
+
+            {purchasingRoute && (
+              <Route
+                path="inventario/compras/nueva"
+                element={
+                  <RoleGuard
+                    screenCode={purchasingRoute.code}
+                    allowedRoles={purchasingRoute.allowedRoles}
+                  >
+                    <PurchaseOrderCreatePage />
+                  </RoleGuard>
+                }
+              />
+            )}
 
             <Route path="*" element={<Navigate to="/admin" replace />} />
           </Route>
