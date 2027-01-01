@@ -80,6 +80,9 @@ export function StaffManagementPanel() {
   const [newEmail, setNewEmail] = useState('')
   const [newRoleCodes, setNewRoleCodes] = useState<string[]>([])
   const [createError, setCreateError] = useState<AppError | null>(null)
+  const [createFieldErrors, setCreateFieldErrors] = useState<
+    Record<string, string>
+  >({})
   const [creating, setCreating] = useState(false)
 
   // Modal: activar / desactivar usuario
@@ -295,10 +298,23 @@ export function StaffManagementPanel() {
     setNewEmail('')
     setNewRoleCodes(activeRoleCodes.length > 0 ? [activeRoleCodes[0].code] : [])
     setCreateError(null)
+    setCreateFieldErrors({})
     setCreateOpen(true)
   }
 
+  const clearCreateFieldError = (field: string) => {
+    setCreateFieldErrors((prev) => {
+      if (!(field in prev)) {
+        return prev
+      }
+      const next = { ...prev }
+      delete next[field]
+      return next
+    })
+  }
+
   const toggleNewRoleCode = (code: string) => {
+    clearCreateFieldError('roleCodes')
     setNewRoleCodes((prev) =>
       prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code],
     )
@@ -311,29 +327,34 @@ export function StaffManagementPanel() {
     const fullName = newFullName.trim()
     const username = newUsername.trim().toLowerCase()
     const email = newEmail.trim().toLowerCase()
+    const nextErrors: Record<string, string> = {}
 
-    if (!fullName || !username || !email) {
-      setCreateError({
-        code: 'VAL-001',
-        title: 'Datos incompletos',
-        message: 'Completa el nombre, el usuario y el correo electrónico.',
-        severity: 'warning',
-      })
-      return
+    if (!fullName) {
+      nextErrors.fullName = 'Este campo es obligatorio.'
+    }
+    if (!username) {
+      nextErrors.username = 'Este campo es obligatorio.'
+    }
+    if (!email) {
+      nextErrors.email = 'Este campo es obligatorio.'
+    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+      nextErrors.email =
+        'Ingresa un correo electrónico válido (ej. nombre@correo.com).'
+    }
+    if (newRoleCodes.length === 0) {
+      nextErrors.roleCodes =
+        'Selecciona al menos un rol activo para la nueva cuenta.'
     }
 
-    if (newRoleCodes.length === 0) {
-      setCreateError({
-        code: 'VAL-001',
-        title: 'Rol requerido',
-        message: 'Selecciona al menos un rol activo para la nueva cuenta.',
-        severity: 'warning',
-      })
+    if (Object.keys(nextErrors).length > 0) {
+      setCreateFieldErrors(nextErrors)
+      setCreateError(null)
       return
     }
 
     setCreating(true)
     setCreateError(null)
+    setCreateFieldErrors({})
     try {
       const result = await createStaffUser({
         input: {
@@ -883,6 +904,7 @@ export function StaffManagementPanel() {
       {createOpen && createPortal(
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-[1px]">
           <form
+            noValidate
             onSubmit={handleCreateUser}
             className="w-full max-w-lg space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-xl"
           >
@@ -898,7 +920,11 @@ export function StaffManagementPanel() {
               </div>
               <button
                 type="button"
-                onClick={() => setCreateOpen(false)}
+                onClick={() => {
+                  setCreateOpen(false)
+                  setCreateFieldErrors({})
+                  setCreateError(null)
+                }}
                 aria-label="Cerrar"
                 className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
               >
@@ -922,10 +948,23 @@ export function StaffManagementPanel() {
                   type="text"
                   required
                   value={newFullName}
-                  onChange={(e) => setNewFullName(e.target.value)}
+                  aria-invalid={Boolean(createFieldErrors.fullName)}
+                  onChange={(e) => {
+                    setNewFullName(e.target.value)
+                    clearCreateFieldError('fullName')
+                  }}
                   placeholder="Ej. María González"
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900 outline-none focus:border-[#7A1622]"
+                  className={`w-full rounded-lg border px-3 py-2 text-slate-900 outline-none ${
+                    createFieldErrors.fullName
+                      ? 'border-[#6B0F1A] ring-1 ring-[#6B0F1A]/20'
+                      : 'border-slate-200 focus:border-[#7A1622]'
+                  }`}
                 />
+                {createFieldErrors.fullName && (
+                  <p className="text-[11px] font-medium text-[#6B0F1A]">
+                    {createFieldErrors.fullName}
+                  </p>
+                )}
               </label>
 
               <label className="space-y-1">
@@ -936,10 +975,23 @@ export function StaffManagementPanel() {
                   type="text"
                   required
                   value={newUsername}
-                  onChange={(e) => setNewUsername(e.target.value)}
+                  aria-invalid={Boolean(createFieldErrors.username)}
+                  onChange={(e) => {
+                    setNewUsername(e.target.value)
+                    clearCreateFieldError('username')
+                  }}
                   placeholder="maria.gonzalez"
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900 outline-none focus:border-[#7A1622]"
+                  className={`w-full rounded-lg border px-3 py-2 text-slate-900 outline-none ${
+                    createFieldErrors.username
+                      ? 'border-[#6B0F1A] ring-1 ring-[#6B0F1A]/20'
+                      : 'border-slate-200 focus:border-[#7A1622]'
+                  }`}
                 />
+                {createFieldErrors.username && (
+                  <p className="text-[11px] font-medium text-[#6B0F1A]">
+                    {createFieldErrors.username}
+                  </p>
+                )}
               </label>
 
               <label className="space-y-1">
@@ -950,10 +1002,23 @@ export function StaffManagementPanel() {
                   type="email"
                   required
                   value={newEmail}
-                  onChange={(e) => setNewEmail(e.target.value)}
+                  aria-invalid={Boolean(createFieldErrors.email)}
+                  onChange={(e) => {
+                    setNewEmail(e.target.value)
+                    clearCreateFieldError('email')
+                  }}
                   placeholder="maria@karsys.com"
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900 outline-none focus:border-[#7A1622]"
+                  className={`w-full rounded-lg border px-3 py-2 text-slate-900 outline-none ${
+                    createFieldErrors.email
+                      ? 'border-[#6B0F1A] ring-1 ring-[#6B0F1A]/20'
+                      : 'border-slate-200 focus:border-[#7A1622]'
+                  }`}
                 />
+                {createFieldErrors.email && (
+                  <p className="text-[11px] font-medium text-[#6B0F1A]">
+                    {createFieldErrors.email}
+                  </p>
+                )}
               </label>
             </div>
 
@@ -961,7 +1026,13 @@ export function StaffManagementPanel() {
               <span className="font-semibold text-slate-700">
                 Roles asignados
               </span>
-              <div className="grid max-h-40 grid-cols-1 gap-2 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 p-3 sm:grid-cols-2">
+              <div
+                className={`grid max-h-40 grid-cols-1 gap-2 overflow-y-auto rounded-lg border bg-slate-50 p-3 sm:grid-cols-2 ${
+                  createFieldErrors.roleCodes
+                    ? 'border-[#6B0F1A] ring-1 ring-[#6B0F1A]/20'
+                    : 'border-slate-200'
+                }`}
+              >
                 {activeRoleCodes.map((role) => (
                   <label
                     key={role.id}
@@ -977,6 +1048,11 @@ export function StaffManagementPanel() {
                   </label>
                 ))}
               </div>
+              {createFieldErrors.roleCodes && (
+                <p className="text-[11px] font-medium text-[#6B0F1A]">
+                  {createFieldErrors.roleCodes}
+                </p>
+              )}
             </div>
 
             <div className="flex justify-end gap-2 pt-2">

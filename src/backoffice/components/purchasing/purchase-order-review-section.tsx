@@ -77,7 +77,11 @@ export function PurchaseOrderReviewSection({
     void fetchMyPermissions({ accessToken })
       .then((perms) => {
         if (!cancelled) {
-          setCanApprove(perms.includes('purchasing.order.approve'))
+          setCanApprove(
+            perms.includes('purchasing.order.approve') ||
+              perms.includes('purchasing.*') ||
+              perms.includes('*'),
+          )
         }
       })
       .catch(() => {

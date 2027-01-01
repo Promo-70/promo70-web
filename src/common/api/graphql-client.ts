@@ -8,6 +8,8 @@ export interface GraphQLErrorDetails {
 
 export interface GraphQLErrorExtensions {
   code?: string
+  field?: string
+  lockedUntil?: string
   details?: GraphQLErrorDetails
   traceId?: string
 }
@@ -53,6 +55,8 @@ export function getConfiguredApiDisplayUrl(): string {
  */
 export class GraphQLRequestError extends Error {
   readonly code: string
+  readonly field?: string
+  readonly lockedUntil?: string
   readonly details?: GraphQLErrorDetails
   readonly traceId?: string
 
@@ -60,6 +64,12 @@ export class GraphQLRequestError extends Error {
     super(error.message)
     this.name = 'GraphQLRequestError'
     this.code = error.extensions?.code ?? 'API-500'
+    this.field = error.extensions?.details?.field ?? error.extensions?.field
+    this.lockedUntil =
+      error.extensions?.lockedUntil ??
+      (typeof error.extensions?.details?.lockedUntil === 'string'
+        ? error.extensions.details.lockedUntil
+        : undefined)
     this.details = error.extensions?.details
     this.traceId = error.extensions?.traceId
   }
@@ -266,24 +276,40 @@ function normalizeHomologatedCode(rawCode: string): HomologatedErrorCode {
   return 'API-500'
 }
 
+function formatLockoutLocalTime(utcIso?: string): string | null {
+  if (!utcIso) {
+    return null
+  }
+  const date = new Date(utcIso)
+  if (Number.isNaN(date.getTime())) {
+    return null
+  }
+  return new Intl.DateTimeFormat('es-VE', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(date)
+}
+
 /**
  * Convierte errores GraphQL o de red al contrato AppError consumido por HomologatedErrorAlert (PL-04).
  */
 export function toHomologatedAppError(
   error: unknown,
-  fallbackMessage = 'No se pudo completar la operación con el servidor.',
+  fallbackMessage = 'No pudimos completar la operación. Intenta de nuevo más tarde.',
 ): AppError {
   if (error instanceof GraphQLRequestError) {
     const code = normalizeHomologatedCode(error.code)
-    const fieldLabel = error.details?.field
-      ? ` (Campo: ${error.details.field})`
-      : ''
 
     if (error.code === 'VAL-001') {
       return {
         code,
         title: 'Datos incompletos o inválidos',
-        message: `${error.message}${fieldLabel}`,
+        message:
+          error.message ||
+          (error.details?.reason === 'REQUIRED'
+            ? 'Este campo es obligatorio.'
+            : 'El valor indicado no es válido.'),
         traceId: error.traceId,
         severity: 'warning',
       }
@@ -292,7 +318,9 @@ export function toHomologatedAppError(
       return {
         code,
         title: 'Conflicto de registro',
-        message: `${error.message}${fieldLabel}`,
+        message:
+          error.message ||
+          'Ya existe un registro con esos datos o la operación entró en conflicto. Revisa e intenta de nuevo.',
         traceId: error.traceId,
         severity: 'warning',
       }
@@ -325,26 +353,45 @@ export function toHomologatedAppError(
         severity: 'error',
       }
     }
+    if (error.code === 'ACCOUNT_LOCKED') {
+      const localTime = formatLockoutLocalTime(error.lockedUntil)
+      return {
+        code: 'AUTH-403',
+        title: 'Cuenta bloqueada',
+        message: localTime
+          ? `La cuenta está bloqueada por demasiados intentos fallidos. Intenta de nuevo a partir de las ${localTime}.`
+          : 'La cuenta está bloqueada por demasiados intentos fallidos. Intenta más tarde.',
+        traceId: error.traceId,
+        severity: 'error',
+      }
+    }
     if (error.code === 'EMAIL_NOT_VERIFIED') {
       return {
         code: 'AUTH-403',
         title: 'Correo sin verificar',
         message:
           error.message ||
-          'Debes verificar tu correo electrónico antes de ingresar al Backoffice.',
+          'Tu correo electrónico aún no ha sido confirmado. Revisa tu bandeja de entrada o solicita un nuevo enlace de confirmación.',
         traceId: error.traceId,
         severity: 'warning',
       }
     }
-    if (
-      error.code === 'FORBIDDEN' ||
-      error.code === 'AUTH-403' ||
-      error.code === 'ACCOUNT_LOCKED'
-    ) {
+    if (error.code === 'SERVICE_UNAVAILABLE') {
+      return {
+        code: 'NET-503',
+        title: 'Servicio no disponible',
+        message:
+          'El servicio no está disponible temporalmente. Intenta más tarde.',
+        traceId: error.traceId,
+        severity: 'error',
+      }
+    }
+    if (error.code === 'FORBIDDEN' || error.code === 'AUTH-403') {
       return {
         code,
         title: 'Autenticación o permisos requeridos',
-        message: error.message,
+        message:
+          error.message || 'No tienes permiso para realizar esta acción.',
         traceId: error.traceId,
         severity: 'error',
       }
@@ -353,7 +400,7 @@ export function toHomologatedAppError(
       return {
         code,
         title: 'Registro no encontrado',
-        message: error.message,
+        message: error.message || 'El registro solicitado no existe.',
         traceId: error.traceId,
         severity: 'warning',
       }
@@ -376,7 +423,7 @@ export function toHomologatedAppError(
       code: 'NET-503',
       title: 'Sin conexión con el servidor',
       message: isNetworkFailure
-        ? 'No se pudo establecer conexión con el servidor de catálogo. Verifica tu conexión o el estado del servicio.'
+        ? 'No pudimos conectar con el servidor. Verifica tu conexión a internet e intenta de nuevo.'
         : error.message || fallbackMessage,
       severity: 'error',
     }
@@ -390,7 +437,7 @@ export function toHomologatedAppError(
       code: 'NET-503',
       title: 'Error de comunicación con la API',
       message: isNetworkFailure
-        ? 'No se pudo establecer conexión con el servidor de catálogo. Verifica tu conexión o el estado del servicio.'
+        ? 'No pudimos conectar con el servidor. Verifica tu conexión a internet e intenta de nuevo.'
         : error.message || fallbackMessage,
       severity: 'error',
     }
