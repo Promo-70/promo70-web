@@ -623,3 +623,85 @@ export async function createSupplierPartner({
   )
   return data.createPartner
 }
+
+
+/**
+ * Resultado retornado al aprobar o rechazar una orden de compra (`SE-06`).
+ */
+export interface PurchaseReviewResult {
+  publicId: string
+  status: BackendPurchaseStatus
+  reviewedAt: string | null
+  reviewReason: string | null
+}
+
+export interface ReviewPurchaseOrderParams {
+  publicId: string
+  reason: string
+  accessToken: string
+  signal?: AbortSignal
+}
+
+const APPROVE_PURCHASE_ORDER_MUTATION = `
+  mutation ApprovePurchaseOrder($publicId: ID!, $reason: String) {
+    approvePurchaseOrder(publicId: $publicId, reason: $reason) {
+      publicId
+      status
+      reviewedAt
+      reviewReason
+    }
+  }
+`
+
+const REJECT_PURCHASE_ORDER_MUTATION = `
+  mutation RejectPurchaseOrder($publicId: ID!, $reason: String) {
+    rejectPurchaseOrder(publicId: $publicId, reason: $reason) {
+      publicId
+      status
+      reviewedAt
+      reviewReason
+    }
+  }
+`
+
+/**
+ * Aprueba una orden de compra pendiente (`purchasing.order.approve`).
+ * Requiere `reason` obligatorio; sobre el límite de monto también requiere autorización sin límite.
+ */
+export async function approvePurchaseOrder({
+  publicId,
+  reason,
+  accessToken,
+  signal,
+}: ReviewPurchaseOrderParams): Promise<PurchaseReviewResult> {
+  const data = await graphqlRequest<
+    { approvePurchaseOrder: PurchaseReviewResult },
+    { publicId: string; reason: string }
+  >(
+    APPROVE_PURCHASE_ORDER_MUTATION,
+    { publicId, reason: reason.trim() },
+    { accessToken, signal },
+  )
+  return data.approvePurchaseOrder
+}
+
+/**
+ * Rechaza una orden de compra pendiente (`purchasing.order.approve`).
+ * Requiere `reason` obligatorio que se guarda en auditoría.
+ */
+export async function rejectPurchaseOrder({
+  publicId,
+  reason,
+  accessToken,
+  signal,
+}: ReviewPurchaseOrderParams): Promise<PurchaseReviewResult> {
+  const data = await graphqlRequest<
+    { rejectPurchaseOrder: PurchaseReviewResult },
+    { publicId: string; reason: string }
+  >(
+    REJECT_PURCHASE_ORDER_MUTATION,
+    { publicId, reason: reason.trim() },
+    { accessToken, signal },
+  )
+  return data.rejectPurchaseOrder
+}

@@ -42,6 +42,7 @@ import {
   formatVes,
 } from '../../common/utils/currency'
 import { useBackofficeAuth } from '../components/backoffice-auth-store'
+import { PurchaseOrderReviewSection } from '../components/purchasing/purchase-order-review-section'
 
 type PurchasesTab = 'ORDENES' | 'SUGERENCIAS' | 'PROVEEDORES'
 type PoStatusFilter = 'ALL' | BackendPurchaseStatus
@@ -315,6 +316,22 @@ export function PurchasesPage() {
       }
     },
     [accessToken],
+  )
+
+  const pendingApprovalCount = useMemo(
+    () => orders.filter((po) => po.status === 'PENDING_APPROVAL').length,
+    [orders],
+  )
+
+  const handleOrderReviewed = useCallback(
+    async (message: string) => {
+      showSuccessToast(message)
+      await loadOrders(true)
+      if (detailOrder) {
+        await openOrderDetail(detailOrder.publicId)
+      }
+    },
+    [detailOrder, loadOrders],
   )
 
   const openOrderDetail = useCallback(
@@ -758,6 +775,7 @@ export function PurchasesPage() {
                 />
               </div>
 
+
               <select
                 aria-label="Filtrar órdenes por estado"
                 value={poStatusFilter}
@@ -768,7 +786,7 @@ export function PurchasesPage() {
                 className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800"
               >
                 <option value="ALL">Todos los estados</option>
-                <option value="PENDING_APPROVAL">Pendiente de aprobación</option>
+                <option value="PENDING_APPROVAL">{pendingApprovalCount > 0 ? `Pendiente de aprobación (${pendingApprovalCount})` : 'Pendiente de aprobación'}</option>
                 <option value="APPROVED">Aprobada</option>
                 <option value="REJECTED">Rechazada</option>
                 <option value="PARTIALLY_RECEIVED">Parcial</option>
@@ -845,7 +863,7 @@ export function PurchasesPage() {
                             </td>
                             <td className="px-3 py-2.5">
                               <span
-                                className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${badge.className}`}
+                                className={`inline-flex whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${badge.className}`}
                               >
                                 {badge.label}
                               </span>
@@ -1453,6 +1471,12 @@ export function PurchasesPage() {
                         </tbody>
                       </table>
                     </div>
+
+                    <PurchaseOrderReviewSection
+                      order={detailOrder}
+                      accessToken={accessToken}
+                      onReviewed={handleOrderReviewed}
+                    />
 
                     <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-50 px-4 py-3">
                       <div>
