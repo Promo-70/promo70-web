@@ -181,6 +181,9 @@ export function PurchasesPage() {
   const [supplierFormLeadTime, setSupplierFormLeadTime] = useState('')
   const [supplierFormConditions, setSupplierFormConditions] = useState('')
   const [supplierFormError, setSupplierFormError] = useState<string | null>(null)
+  const [supplierFieldErrors, setSupplierFieldErrors] = useState<
+    Record<string, string>
+  >({})
   const [supplierFormSubmitting, setSupplierFormSubmitting] = useState(false)
 
   // Modal de detalle de OC
@@ -527,6 +530,18 @@ export function PurchasesPage() {
     setSupplierFormLeadTime('')
     setSupplierFormConditions('')
     setSupplierFormError(null)
+    setSupplierFieldErrors({})
+  }
+
+  const clearSupplierFieldError = (field: string) => {
+    setSupplierFieldErrors((prev) => {
+      if (!(field in prev)) {
+        return prev
+      }
+      const next = { ...prev }
+      delete next[field]
+      return next
+    })
   }
 
   const handleOpenSupplierModal = () => {
@@ -540,34 +555,73 @@ export function PurchasesPage() {
       setSupplierFormError('Tu sesión ha expirado. Inicia sesión nuevamente.')
       return
     }
+
+    const nextErrors: Record<string, string> = {}
     const trimmedName = supplierFormName.trim()
     if (!trimmedName) {
-      setSupplierFormError('La razón social del proveedor es obligatoria.')
-      return
+      nextErrors.name = 'Este campo es obligatorio.'
     }
+
+    const trimmedTaxId = supplierFormTaxId.trim()
+    if (
+      trimmedTaxId &&
+      !/^([VEJGPvejgp]-?)?\d{6,9}(-?\d)?$/.test(trimmedTaxId)
+    ) {
+      nextErrors.taxId =
+        'Formato inválido. Usa un RIF o cédula válido (ej. V-18456789 o J-12345678-9).'
+    }
+
+    const trimmedPhone = supplierFormPhone.trim()
+    if (trimmedPhone) {
+      const digitsOnly = trimmedPhone.replace(/\D/g, '')
+      if (
+        !/^[+0-9() -]+$/.test(trimmedPhone) ||
+        digitsOnly.length < 7 ||
+        digitsOnly.length > 15
+      ) {
+        nextErrors.phone =
+          'Ingresa un número de teléfono válido (entre 7 y 15 dígitos).'
+      }
+    }
+
+    const trimmedEmail = supplierFormEmail.trim()
+    if (
+      trimmedEmail &&
+      !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmedEmail)
+    ) {
+      nextErrors.email =
+        'Ingresa un correo electrónico válido (ej. nombre@correo.com).'
+    }
+
     let leadTimeDays: number | undefined
     const rawLeadTime = supplierFormLeadTime.trim()
     if (rawLeadTime !== '') {
       const parsed = Number(rawLeadTime)
       if (!Number.isInteger(parsed) || parsed < 0 || parsed > 365) {
-        setSupplierFormError(
-          'El tiempo de entrega debe ser un número entero entre 0 y 365 días.',
-        )
-        return
+        nextErrors.supplierLeadTimeDays =
+          'Debe ser un número entero entre 0 y 365 días.'
+      } else {
+        leadTimeDays = parsed
       }
-      leadTimeDays = parsed
+    }
+
+    if (Object.keys(nextErrors).length > 0) {
+      setSupplierFieldErrors(nextErrors)
+      setSupplierFormError(null)
+      return
     }
 
     setSupplierFormError(null)
+    setSupplierFieldErrors({})
     setSupplierFormSubmitting(true)
     try {
       const created = await createSupplierPartner({
         accessToken,
         input: {
           name: trimmedName,
-          taxId: supplierFormTaxId.trim() || null,
-          phone: supplierFormPhone.trim() || null,
-          email: supplierFormEmail.trim() || null,
+          taxId: trimmedTaxId || null,
+          phone: trimmedPhone || null,
+          email: trimmedEmail || null,
           address: supplierFormAddress.trim() || null,
           supplierLeadTimeDays: leadTimeDays ?? null,
           supplierConditions: supplierFormConditions.trim() || null,
@@ -580,21 +634,26 @@ export function PurchasesPage() {
       showSuccessToast(`Proveedor ${created.name} registrado correctamente.`)
     } catch (error: unknown) {
       if (error instanceof GraphQLRequestError) {
-        const field = error.details?.field
+        const field = error.field
         if (field === 'taxId') {
-          setSupplierFormError(
-            'El RIF o cédula debe iniciar con V, E, J, P o G seguido de 5 a 10 dígitos.',
-          )
+          setSupplierFieldErrors({
+            taxId:
+              'Formato inválido. Usa un RIF o cédula válido (ej. V-18456789 o J-12345678-9).',
+          })
           return
         }
         if (field === 'supplierLeadTimeDays') {
-          setSupplierFormError(
-            'El tiempo de entrega debe estar entre 0 y 365 días.',
-          )
+          setSupplierFieldErrors({
+            supplierLeadTimeDays:
+              'Debe ser un número entero entre 0 y 365 días.',
+          })
           return
         }
         if (field === 'email') {
-          setSupplierFormError('Ingresa un correo electrónico válido.')
+          setSupplierFieldErrors({
+            email:
+              'Ingresa un correo electrónico válido (ej. nombre@correo.com).',
+          })
           return
         }
       }
@@ -1559,6 +1618,7 @@ export function PurchasesPage() {
               </div>
 
               <form
+                noValidate
                 onSubmit={handleCreateSupplier}
                 className="space-y-3 overflow-y-auto px-6 py-4 text-xs"
               >
@@ -1580,10 +1640,23 @@ export function PurchasesPage() {
                     type="text"
                     required
                     value={supplierFormName}
-                    onChange={(e) => setSupplierFormName(e.target.value)}
+                    aria-invalid={Boolean(supplierFieldErrors.name)}
+                    onChange={(e) => {
+                      setSupplierFormName(e.target.value)
+                      clearSupplierFieldError('name')
+                    }}
                     placeholder="Ej. Distribuidora Central C.A."
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900"
+                    className={`w-full rounded-lg border bg-white px-3 py-2 text-slate-900 outline-none ${
+                      supplierFieldErrors.name
+                        ? 'border-[#6B0F1A] ring-1 ring-[#6B0F1A]/20'
+                        : 'border-slate-300 focus:border-[#7A1622]'
+                    }`}
                   />
+                  {supplierFieldErrors.name && (
+                    <p className="text-[11px] font-medium text-[#6B0F1A]">
+                      {supplierFieldErrors.name}
+                    </p>
+                  )}
                 </label>
 
                 <div className="grid gap-3 sm:grid-cols-2">
@@ -1594,10 +1667,23 @@ export function PurchasesPage() {
                     <input
                       type="text"
                       value={supplierFormTaxId}
-                      onChange={(e) => setSupplierFormTaxId(e.target.value)}
+                      aria-invalid={Boolean(supplierFieldErrors.taxId)}
+                      onChange={(e) => {
+                        setSupplierFormTaxId(e.target.value)
+                        clearSupplierFieldError('taxId')
+                      }}
                       placeholder="J-30112233-4"
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-slate-900"
+                      className={`w-full rounded-lg border bg-white px-3 py-2 font-mono text-slate-900 outline-none ${
+                        supplierFieldErrors.taxId
+                          ? 'border-[#6B0F1A] ring-1 ring-[#6B0F1A]/20'
+                          : 'border-slate-300 focus:border-[#7A1622]'
+                      }`}
                     />
+                    {supplierFieldErrors.taxId && (
+                      <p className="text-[11px] font-medium text-[#6B0F1A]">
+                        {supplierFieldErrors.taxId}
+                      </p>
+                    )}
                   </label>
 
                   <label className="block space-y-1">
@@ -1607,10 +1693,23 @@ export function PurchasesPage() {
                     <input
                       type="text"
                       value={supplierFormPhone}
-                      onChange={(e) => setSupplierFormPhone(e.target.value)}
+                      aria-invalid={Boolean(supplierFieldErrors.phone)}
+                      onChange={(e) => {
+                        setSupplierFormPhone(e.target.value)
+                        clearSupplierFieldError('phone')
+                      }}
                       placeholder="+58 412-555-0199"
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900"
+                      className={`w-full rounded-lg border bg-white px-3 py-2 text-slate-900 outline-none ${
+                        supplierFieldErrors.phone
+                          ? 'border-[#6B0F1A] ring-1 ring-[#6B0F1A]/20'
+                          : 'border-slate-300 focus:border-[#7A1622]'
+                      }`}
                     />
+                    {supplierFieldErrors.phone && (
+                      <p className="text-[11px] font-medium text-[#6B0F1A]">
+                        {supplierFieldErrors.phone}
+                      </p>
+                    )}
                   </label>
                 </div>
 
@@ -1622,10 +1721,23 @@ export function PurchasesPage() {
                     <input
                       type="email"
                       value={supplierFormEmail}
-                      onChange={(e) => setSupplierFormEmail(e.target.value)}
+                      aria-invalid={Boolean(supplierFieldErrors.email)}
+                      onChange={(e) => {
+                        setSupplierFormEmail(e.target.value)
+                        clearSupplierFieldError('email')
+                      }}
                       placeholder="ventas@proveedor.com"
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900"
+                      className={`w-full rounded-lg border bg-white px-3 py-2 text-slate-900 outline-none ${
+                        supplierFieldErrors.email
+                          ? 'border-[#6B0F1A] ring-1 ring-[#6B0F1A]/20'
+                          : 'border-slate-300 focus:border-[#7A1622]'
+                      }`}
                     />
+                    {supplierFieldErrors.email && (
+                      <p className="text-[11px] font-medium text-[#6B0F1A]">
+                        {supplierFieldErrors.email}
+                      </p>
+                    )}
                   </label>
 
                   <label className="block space-y-1">
@@ -1638,10 +1750,25 @@ export function PurchasesPage() {
                       max={365}
                       step={1}
                       value={supplierFormLeadTime}
-                      onChange={(e) => setSupplierFormLeadTime(e.target.value)}
+                      aria-invalid={Boolean(
+                        supplierFieldErrors.supplierLeadTimeDays,
+                      )}
+                      onChange={(e) => {
+                        setSupplierFormLeadTime(e.target.value)
+                        clearSupplierFieldError('supplierLeadTimeDays')
+                      }}
                       placeholder="Ej. 5"
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-slate-900"
+                      className={`w-full rounded-lg border bg-white px-3 py-2 font-mono text-slate-900 outline-none ${
+                        supplierFieldErrors.supplierLeadTimeDays
+                          ? 'border-[#6B0F1A] ring-1 ring-[#6B0F1A]/20'
+                          : 'border-slate-300 focus:border-[#7A1622]'
+                      }`}
                     />
+                    {supplierFieldErrors.supplierLeadTimeDays && (
+                      <p className="text-[11px] font-medium text-[#6B0F1A]">
+                        {supplierFieldErrors.supplierLeadTimeDays}
+                      </p>
+                    )}
                   </label>
                 </div>
 
