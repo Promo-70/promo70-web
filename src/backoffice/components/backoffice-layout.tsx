@@ -167,7 +167,7 @@ export function BackofficeLayout() {
 
       <aside
         className={`fixed inset-y-0 left-0 z-40 flex h-screen shrink-0 flex-col bg-[#5A1019] text-white transition-all duration-200 lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 ${
-          sidebarCollapsed ? 'lg:w-[76px]' : 'w-64'
+          sidebarCollapsed ? 'lg:w-[76px]' : 'w-56 xl:w-60'
         } ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`}
       >
         <div
